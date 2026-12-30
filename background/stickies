@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# stickies — 背景层便签的增删改 CLI（文件即便签）
+# 数据目录：$STICKIES_DIR 或 ~/Documents/stickies-xiao
+# 槽位：p0（黄·今日） p1（粉·等待） p2（蓝·本周）
+# 删除不真删：移到 .trash/ 带时间戳，可恢复。
+set -euo pipefail
+
+DIR="${STICKIES_DIR:-$HOME/Documents/stickies-xiao}"
+
+usage() {
+  cat <<'EOF'
+用法：
+  stickies init                 建目录并写入三张示例便签（已有内容不覆盖）
+  stickies list                 列出三张便签现状
+  stickies show <p0|p1|p2>      看一张
+  stickies set <p0|p1|p2>       从 stdin 全量替换一张（创建/修改同一动作）
+  stickies add <p0|p1|p2> "行"  追加一行
+  stickies done <p0|p1|p2> <行号>  把该行 ☐ 改成 ☑
+  stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
+EOF
+}
+
+slot_file() {
+  case "$1" in
+    p0|p1|p2) echo "$DIR/$1.txt" ;;
+    *) echo "槽位只能是 p0 / p1 / p2" >&2; exit 2 ;;
+  esac
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  init)
+    mkdir -p "$DIR/.trash"
+    [ -f "$DIR/p0.txt" ] || printf '今日 Top 3\n☐ 最重要的一件事\n☐ 第二件事\n☐ 第三件事\n' > "$DIR/p0.txt"
+    [ -f "$DIR/p1.txt" ] || printf '等待跟进\n☐ 等谁回复：\n☐ 等谁确认：\n' > "$DIR/p1.txt"
+    [ -f "$DIR/p2.txt" ] || printf '本周项目\n☐ 项目 A\n☐ 项目 B\n' > "$DIR/p2.txt"
+    echo "便签目录：$DIR"
+    ;;
+  list)
+    for s in p0 p1 p2; do
+      echo "--- $s ---"
+      [ -f "$DIR/$s.txt" ] && cat "$DIR/$s.txt" || echo "（空槽位）"
+    done
+    ;;
+  show)
+    f="$(slot_file "${2:?需要槽位}")"
+    [ -f "$f" ] && cat "$f" || echo "（空槽位）"
+    ;;
+  set)
+    f="$(slot_file "${2:?需要槽位}")"
+    mkdir -p "$DIR"
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    cat > "$tmp"
+    mv "$tmp" "$f"   # 原子替换，widget 不会读到半截
+    echo "已贴上：$f"
+    ;;
+  add)
+    f="$(slot_file "${2:?需要槽位}")"
+    mkdir -p "$DIR"
+    printf '☐ %s\n' "${3:?需要内容}" >> "$f"
+    echo "已追加到 $2"
+    ;;
+  done)
+    f="$(slot_file "${2:?需要槽位}")"
+    n="${3:?需要行号}"
+    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    awk -v n="$n" 'NR==n{sub(/☐/,"☑")} {print}' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo "第 $n 行已勾掉"
+    ;;
+  delete)
+    f="$(slot_file "${2:?需要槽位}")"
+    [ -f "$f" ] || { echo "槽位本来就是空的"; exit 0; }
+    mkdir -p "$DIR/.trash"
+    mv "$f" "$DIR/.trash/$2-$(date +%Y%m%d-%H%M%S).txt"
+    echo "已摘下 $2（在 .trash 里，可恢复）"
+    ;;
+  *)
+    usage; exit 2 ;;
+esac
