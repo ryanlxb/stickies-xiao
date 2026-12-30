@@ -3,13 +3,19 @@
 // 无网络、无辅助功能权限；增删改 = 改这三个文件（见同包 stickies CLI）。
 // 可点击：点 ☐/☑ 切换完成，点行尾 × 删除该行，点标题用文本编辑打开改内容。
 import { run } from "uebersicht";
+import { useState } from "react";
 
 const toggleLine = (slot, line) =>
   run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$t" && mv "$t" "$f"`);
 const removeLine = (slot, line) =>
   run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR!=n{print}' "$f" > "$t" && mv "$t" "$f"`);
-const addLine = (slot) =>
-  run(`osascript -e 'set t to text returned of (display dialog "新增任务" default answer "" with title "Stickies")' -e 'return t' | { read -r line; [ -n "$line" ] && printf '☐ %s\n' "$line" >> "$HOME/Documents/stickies-xiao/${slot}.txt"; }`);
+const saveTask = (slot, title, color, subs) => {
+  const clean = (t) => t.replace(/['"\\`$]/g, "");
+  const lines = [`☐ ${color}${clean(title)}`]
+    .concat(subs.split("\n").map((x) => x.trim()).filter(Boolean).map((x) => `  ☐ ${clean(x)}`))
+    .join("\n");
+  run(`printf '%s\n' '${lines}' >> "$HOME/Documents/stickies-xiao/${slot}.txt"`);
+};
 const editNote = (slot) =>
   run(`open -a TextEdit "$HOME/Documents/stickies-xiao/${slot}.txt"`);
 export const command = `
@@ -53,6 +59,7 @@ function parse(output) {
 
 export const render = ({ output, error }) => {
   const notes = parse(output);
+  const [editor, setEditor] = useState(null); // {slot,title,color,subs}
   // 显示策略：external=有扩展屏时只挂扩展屏（主屏不渲染），both=都挂，main=只挂主屏
   const dm = (output || "").match(/===DISPLAY===\n(\w+)\n(\d+)\n(\d+)/);
   if (dm) {
@@ -93,10 +100,41 @@ export const render = ({ output, error }) => {
                 </div>
               )
             )}
-            <div className="add" title="新增一行" onClick={() => addLine(slot.id)}>＋ 新增</div>
+            <div className="add" title="新增任务" onClick={() => setEditor({ slot: slot.id, title: "", color: "", subs: "" })}>＋ 新增</div>
           </div>
         );
       })}
+      {editor ? (
+        <div className="editor">
+          <div className="ed-title">新增任务</div>
+          <input className="ed-input" placeholder="任务标题" autoFocus
+            value={editor.title}
+            onChange={(e) => setEditor({ ...editor, title: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Enter" && editor.title.trim()) { saveTask(editor.slot, editor.title, editor.color, editor.subs); setEditor(null); } }} />
+          <div className="ed-row">
+            <span className="ed-label">优先级</span>
+            {SLOTS.map((sl) => (
+              <button key={sl.id} className={"ed-chip" + (editor.slot === sl.id ? " on" : "")}
+                style={{ background: sl.bg }}
+                onClick={() => setEditor({ ...editor, slot: sl.id })}>{sl.id.toUpperCase()}</button>
+            ))}
+          </div>
+          <div className="ed-row">
+            <span className="ed-label">标记</span>
+            {["", "🔴 ", "🟠 ", "🔵 ", "🟢 "].map((c) => (
+              <button key={c || "none"} className={"ed-chip" + (editor.color === c ? " on" : "")}
+                onClick={() => setEditor({ ...editor, color: c })}>{c || "无"}</button>
+            ))}
+          </div>
+          <textarea className="ed-subs" placeholder="子任务，每行一条（可选）" rows={3}
+            value={editor.subs}
+            onChange={(e) => setEditor({ ...editor, subs: e.target.value })} />
+          <div className="ed-actions">
+            <button className="ed-btn" onClick={() => setEditor(null)}>取消</button>
+            <button className="ed-btn primary" onClick={() => { if (editor.title.trim()) { saveTask(editor.slot, editor.title, editor.color, editor.subs); setEditor(null); } }}>挂上去</button>
+          </div>
+        </div>
+      ) : null}
       {error ? <div className="err">{String(error)}</div> : null}
     </div>
   );
@@ -208,6 +246,42 @@ export const className = `
     text-align: center;
   }
   .add:hover { opacity: 1; background: rgba(255,255,255,0.45); }
+  .editor {
+    pointer-events: auto;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    margin-top: 18px;
+    width: 320px;
+    background: #fffdf4;
+    border-radius: 14px;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.35);
+    padding: 16px 18px;
+    transform: rotate(-0.5deg);
+  }
+  .ed-title { font-size: 15px; font-weight: 800; margin-bottom: 10px; }
+  .ed-input, .ed-subs {
+    width: 100%; box-sizing: border-box;
+    border: 1.5px solid rgba(28,36,32,0.2); border-radius: 8px;
+    padding: 8px 10px; font-size: 14px; font-family: inherit;
+    background: #fff; outline: none; margin-bottom: 10px;
+  }
+  .ed-input:focus, .ed-subs:focus { border-color: #0f766e; }
+  .ed-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .ed-label { font-size: 12px; font-weight: 700; opacity: 0.6; width: 42px; }
+  .ed-chip {
+    border: 1.5px solid transparent; border-radius: 999px;
+    padding: 4px 12px; font-size: 13px; font-weight: 700; cursor: pointer;
+    background: rgba(28,36,32,0.07); font-family: inherit;
+  }
+  .ed-chip.on { border-color: #0f766e; }
+  .ed-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .ed-btn {
+    border: none; border-radius: 8px; padding: 8px 18px;
+    font-size: 14px; font-weight: 700; cursor: pointer; font-family: inherit;
+    background: rgba(28,36,32,0.08);
+  }
+  .ed-btn.primary { background: #0f766e; color: #fff; }
   .err {
     font-size: 12px;
     background: rgba(255,255,255,0.85);
