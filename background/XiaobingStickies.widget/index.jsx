@@ -30,10 +30,10 @@ const SLOTS = [
 ];
 
 function parse(output) {
-  const notes = { p0: "", p1: "", p2: "", place: "left" };
+  const notes = { p0: "", p1: "", p2: "", place: { x: 28, y: 26 } };
   if (!output) return notes;
-  const pm = output.match(/===PLACE===\n(left|right)/);
-  if (pm) notes.place = pm[1];
+  const pm = output.match(/===PLACE===\n(\d+) (\d+)/);
+  if (pm) notes.place = { x: +pm[1], y: +pm[2] };
   const parts = output.split(/===SLOT:(p[012])===\n?/);
   for (let i = 1; i < parts.length; i += 2) {
     notes[parts[i]] = (parts[i + 1] || "").replace(/\n+$/, "");
@@ -44,7 +44,7 @@ function parse(output) {
 export const render = ({ output, error }) => {
   const notes = parse(output);
   return (
-    <div className={"rack " + notes.place}>
+    <div className="rack" style={{ left: notes.place.x + "px", top: notes.place.y + "px" }}>
       <div className="line" />
       {SLOTS.map((slot) => {
         const text = notes[slot.id].trim();
@@ -92,9 +92,6 @@ export const className = `
 
   .rack {
     position: absolute;
-    top: 26px;
-    &.left { left: 28px; }
-    &.right { right: 28px; flex-direction: row-reverse; }
     display: flex;
     gap: 18px;
     align-items: flex-start;

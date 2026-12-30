@@ -109,37 +109,45 @@ case "$cmd" in
     ;;
   place)
     case "${2:?需要 auto/left/right}" in
-      left|right) echo "$2" > "$DIR/place.txt"; echo "位置已设为 $2" ;;
+      left) echo "28 26" > "$DIR/place.txt"; echo "位置已设为左上角" ;;
+      right) echo "900 26" > "$DIR/place.txt"; echo "位置已设为右上角（x=900，按屏宽自行 place auto 更准）" ;;
       auto)
-        # 读 Finder 桌面图标坐标，比较左右半区图标数，挂到少的一侧
-        counts=$(osascript <<'OSA' 2>/dev/null
+        # 读 Finder 桌面图标坐标，在屏幕网格上找一块不与任何图标重叠的空地放便签
+        raw=$(osascript <<'OSA' 2>/dev/null
 tell application "Finder"
   set b to bounds of window of desktop
-  set midX to (item 3 of b) / 2
-  set L to 0
-  set R to 0
+  set out to (item 3 of b as text) & " " & (item 4 of b as text)
   repeat with itm in (get items of desktop)
     try
       set p to position of itm
-      if (item 1 of p) < midX then
-        set L to L + 1
-      else
-        set R to R + 1
-      end if
+      set out to out & linefeed & (item 1 of p as text) & " " & (item 2 of p as text)
     end try
   end repeat
-  return (L as text) & " " & (R as text)
+  return out
 end tell
 OSA
 )
-        if [ -z "$counts" ]; then
-          echo left > "$DIR/place.txt"
-          echo "读不到桌面图标位置（可能未授权自动化），默认挂左上角"
+        if [ -z "$raw" ]; then
+          echo "28 26" > "$DIR/place.txt"
+          echo "读不到桌面图标位置（可能未授权自动化），默认左上角 28,26"
         else
-          set -- $counts
-          if [ "$1" -le "$2" ]; then side=left; else side=right; fi
-          echo "$side" > "$DIR/place.txt"
-          echo "桌面图标：左半区 $1 个，右半区 $2 个 → 便签挂${side}上角"
+          pos=$(printf '%s\n' "$raw" | python3 -c '
+import sys
+lines=[l.split() for l in sys.stdin if l.strip()]
+W,H=map(int,lines[0]); icons=[tuple(map(int,l)) for l in lines[1:]]
+# 便签占地约 730x280；图标按 110x110 估算占地
+RW,RH,IW,IH=730,280,110,110
+best=None
+for y in range(30,max(31,H-RH),20):
+    for x in range(20,max(21,W-RW),20):
+        hit=sum(1 for ix,iy in icons if ix<x+RW and ix+IW>x and iy<y+RH and iy+IH>y)
+        score=(hit,y,x)
+        if best is None or score<best[0]: best=(score,x,y,hit)
+print(best[1],best[2],best[3],len(icons))
+')
+          set -- $pos
+          echo "$1 $2" > "$DIR/place.txt"
+          echo "桌面共 $4 个图标，便签放到空地 x=$1 y=$2（与 $3 个图标重叠）"
         fi
         ;;
       *) echo "place 只能是 auto / left / right" >&2; exit 2 ;;
