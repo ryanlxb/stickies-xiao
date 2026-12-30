@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# stickies — 背景层便签的增删改 CLI（文件即便签）
+# 数据目录：$STICKIES_DIR 或 ~/Documents/stickies-xiao
+# 槽位：p0（黄·今日） p1（粉·等待） p2（蓝·本周）
+# 删除不真删：移到 .trash/ 带时间戳，可恢复。
+set -euo pipefail
+
+DIR="${STICKIES_DIR:-$HOME/Documents/stickies-xiao}"
+# 主屏逻辑宽：解析 system_profiler 主屏块，Retina 物理宽/2；不用 Finder（自动化权限不可靠）
+main_logical() {
+  system_profiler SPDisplaysDataType 2>/dev/null | python3 -c '
+import sys,re
+txt=sys.stdin.read()
+blocks=re.split(r"\n(?=\s{8}\S.*:\n)",txt)
+for b in blocks:
+    if "Main Display: Yes" in b:
+        m=re.search(r"UI Looks like: (\d+) x (\d+)",b)
+        if m: print(m.group(1),m.group(2)); break
+        m=re.search(r"Resolution: (\d+) x (\d+)( Retina)?",b)
+        if m:
+            w,h=int(m.group(1)),int(m.group(2))
+            if m.group(3): w,h=w//2,h//2
+            print(w,h); break
+'
+}
+
+
+usage() {
+  cat <<'EOF'
+用法：
+  stickies init                 建目录并写入三张示例便签（已有内容不覆盖）
+  stickies list                 列出三张便签现状
+  stickies show <p0|p1|p2>      看一张
+  stickies set <p0|p1|p2>       从 stdin 全量替换一张（创建/修改同一动作）
+  stickies add <p0|p1|p2> "行"  追加一行
+  stickies done <p0|p1|p2> <行号>  把该行 ☐ 改成 ☑
+  stickies toggle <p0|p1|p2> <行号>  ☐/☑ 互换（widget 点击用）
+  stickies remove-line <p0|p1|p2> <行号>  删除该行（widget 点 × 用）
+  stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
+  stickies display <external|both|main|off>  默认 external：≥2屏只挂扩展屏；both 双屏；main 仅主屏；off 隐藏
+  stickies refresh              立即刷新桌面便签
+  stickies doctor               自检：屏幕/主屏逻辑宽/显示策略/位置/Übersicht 状态
+  stickies place <auto|left|right>  挂放位置；auto 识别桌面图标在哪侧，挂到空的一侧
+EOF
+}
+
+slot_file() {
+  case "$1" in
+    p0|p1|p2) echo "$DIR/$1.txt" ;;
+    *) echo "槽位只能是 p0 / p1 / p2" >&2; exit 2 ;;
+  esac
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  init)
+    mkdir -p "$DIR/.trash"
+    [ -f "$DIR/p0.txt" ] || printf '今日 Top 3\n☐ 最重要的一件事\n☐ 第二件事\n☐ 第三件事\n' > "$DIR/p0.txt"
+    [ -f "$DIR/p1.txt" ] || printf '等待跟进\n☐ 等谁回复：\n☐ 等谁确认：\n' > "$DIR/p1.txt"
+    [ -f "$DIR/p2.txt" ] || printf '本周项目\n☐ 项目 A\n☐ 项目 B\n' > "$DIR/p2.txt"
+    echo "便签目录：$DIR"
+    ;;
+  list)
+    for s in p0 p1 p2; do
+      echo "--- $s ---"
+      [ -f "$DIR/$s.txt" ] && cat "$DIR/$s.txt" || echo "（空槽位）"
+    done
+    ;;
+  show)
+    f="$(slot_file "${2:?需要槽位}")"
+    [ -f "$f" ] && cat "$f" || echo "（空槽位）"
+    ;;
+  set)
+    f="$(slot_file "${2:?需要槽位}")"
+    mkdir -p "$DIR"
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    cat > "$tmp"
+    mv "$tmp" "$f"   # 原子替换，widget 不会读到半截
+    echo "已贴上：$f"
+    ;;
+  add)
+    f="$(slot_file "${2:?需要槽位}")"
+    mkdir -p "$DIR"
+    printf '☐ %s\n' "${3:?需要内容}" >> "$f"
+    echo "已追加到 $2"
+    ;;
+  done)
+    f="$(slot_file "${2:?需要槽位}")"
+    n="${3:?需要行号}"
+    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    awk -v n="$n" 'NR==n{sub(/☐/,"☑")} {print}' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo "第 $n 行已勾掉"
+    ;;
+  toggle)
+    f="$(slot_file "${2:?需要槽位}")"
+    n="${3:?需要行号}"
+    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    awk -v n="$n" 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo "第 $n 行已切换"
+    ;;
+  remove-line)
+    f="$(slot_file "${2:?需要槽位}")"
+    n="${3:?需要行号}"
+    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    awk -v n="$n" 'NR!=n{print}' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo "第 $n 行已删除"
+    ;;
+  delete)
+    f="$(slot_file "${2:?需要槽位}")"
+    [ -f "$f" ] || { echo "槽位本来就是空的"; exit 0; }
+    mkdir -p "$DIR/.trash"
+    mv "$f" "$DIR/.trash/$2-$(date +%Y%m%d-%H%M%S).txt"
+    echo "已摘下 $2（在 .trash 里，可恢复）"
+    ;;
+  display)
+    case "${2:?需要 external/both/main/off}" in
+      external) echo external > "$DIR/display.txt"
+        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+      both|all) echo both > "$DIR/display.txt"
+        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+      main) echo main > "$DIR/display.txt"
+        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+      off)  osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to true' ;;
+      *) echo "display 只能是 external / both / main / off" >&2; exit 2 ;;
+    esac
+    main_logical | awk '{print $1}' > "$DIR/mainw.txt"; [ -s "$DIR/mainw.txt" ] || echo 0 > "$DIR/mainw.txt"
+    system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:' > "$DIR/screens.txt" || echo 1 > "$DIR/screens.txt"
+    [ "$2" != off ] && osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to false'
+    echo "显示范围已设为 $2；每块屏的位置分别用 place auto 按屏宽避开图标"
+    ;;
+  place)
+    case "${2:?需要 auto/left/right}" in
+      left) echo "28 26" > "$DIR/place.txt"; echo "位置已设为左上角" ;;
+      right) echo "900 26" > "$DIR/place.txt"; echo "位置已设为右上角（x=900，按屏宽自行 place auto 更准）" ;;
+      auto)
+        # 读 Finder 桌面图标全局坐标 + 所有显示器分辨率，每块屏分别找空地
+        raw=$(osascript <<'OSA' 2>/dev/null
+tell application "Finder"
+  set b to bounds of window of desktop
+  set out to (item 3 of b as text) & " " & (item 4 of b as text)
+  repeat with itm in (get items of desktop)
+    try
+      set p to position of itm
+      set out to out & linefeed & (item 1 of p as text) & " " & (item 2 of p as text)
+    end try
+  end repeat
+  return out
+end tell
+OSA
+)
+        if [ -z "$raw" ]; then
+          echo "28 26" > "$DIR/place.txt"
+          echo "读不到桌面图标位置（可能未授权自动化），默认左上角 28,26"
+        else
+          # 逻辑分辨率：主屏用 Finder bounds，扩展屏用 UI Looks like；高度按比例估
+          read -r mainW mainH <<EOF2
+$(main_logical)
+EOF2
+          mainW=${mainW:-1440}; mainH=${mainH:-900}
+          ext=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4"x"$6}')
+          screens=$(printf '%sx%s\n%s\n' "$mainW" "$mainH" "$ext" | sort -u)
+          printf '%s\n' "$raw" > "$DIR/.icons.tmp"
+          for scr in $screens; do
+            W=${scr%x*}; H=${scr#*x}
+            pos=$(python3 - "$W" "$H" < "$DIR/.icons.tmp" <<'PY'
+import sys
+W,H=int(sys.argv[1]),int(sys.argv[2])
+lines=[l.split() for l in sys.stdin if l.strip()]
+icons=[tuple(map(int,l)) for l in lines[1:]]
+# 图标全局坐标可能落在扩展屏（x 超出主屏宽），按本屏宽取模近似落点
+icons=[(x%W,y) for x,y in icons]
+RW,RH,IW,IH=730,280,110,110
+best=None
+for y in range(30,max(31,H-RH),20):
+    for x in range(20,max(21,W-RW),20):
+        hit=sum(1 for ix,iy in icons if ix<x+RW and ix+IW>x and iy<y+RH and iy+IH>y)
+        score=(hit,y,x)
+        if best is None or score<best[0]: best=(score,x,y,hit)
+print(best[1],best[2],best[3])
+PY
+)
+            set -- $pos
+            echo "$1 $2" > "$DIR/place-$W.txt"
+            echo "屏 ${W}x${H}：便签放 x=$1 y=$2（与 $3 个图标重叠）"
+          done
+          rm -f "$DIR/.icons.tmp"
+        fi
+        ;;
+      *) echo "place 只能是 auto / left / right" >&2; exit 2 ;;
+    esac
+    ;;
+  doctor)
+    set +e
+    echo "== 屏幕 =="
+    system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Display Type|Resolution|UI Looks|Main Display"
+    screens=$(system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:')
+    mainW=$(main_logical | awk '{print $1}')
+    echo "屏幕数: $screens  主屏逻辑宽: ${mainW:-未知}"
+    echo "== 策略与位置 =="
+    echo "display: $(cat "$DIR/display.txt" 2>/dev/null || echo external)"
+    for f in "$DIR"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f"): $(cat "$f")"; done
+    echo "== 运行状态 =="
+    pgrep -if uebersicht >/dev/null && echo "Übersicht: 运行中" || echo "Übersicht: 未运行"
+    ls "$HOME/Library/Application Support/Übersicht/widgets/" 2>/dev/null | grep -i stickies || echo "widget: 未安装"
+    # 健壮性检查：同宽双屏时逻辑宽判定失效，必须警告
+    widths=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4}')
+    if [ "$screens" -ge 2 ] && [ -n "$widths" ] && echo "$widths" | grep -qx "$mainW"; then
+      echo "警告: 扩展屏逻辑宽与主屏相同，external 判定可能失效，请在 Übersicht 菜单手动选屏"
+    fi
+    ;;
+  refresh)
+    osascript -e 'tell application id "tracesOf.Uebersicht" to refresh'
+    echo "已刷新"
+    ;;
+  *)
+    usage; exit 2 ;;
+esac

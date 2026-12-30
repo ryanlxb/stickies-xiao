@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1（2026-12-30）
+
+标准 Skill 包重构：`skills/desktop-stickies/` 自包含（SKILL.md + scripts/ + assets/ + references/），frontmatter 补版本/平台/依赖，SKILL.md 补执行流程决策树，细节拆 references 渐进披露，新增 eval 验收场景集。
+
 ## v1.0（2026-12-30）
 
 首个正式版。桌面背景层三槽位任务便签（P0/P1/P2），txt 文件为唯一数据源，Übersicht 显示，CLI + 点击增删改。

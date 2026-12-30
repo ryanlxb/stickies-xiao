@@ -60,10 +60,10 @@
 
 ```bash
 git clone https://github.com/ryanlxb/stickies-xiao.git
-cd stickies-xiao/background
+cd stickies-xiao/skills/desktop-stickies/scripts
 chmod +x stickies
 ./stickies init
-cp -R Stickies.widget ~/Library/Application\ Support/Übersicht/widgets/
+cp -R ../assets/Stickies.widget ~/Library/Application\ Support/Übersicht/widgets/
 ```
 
 `init` 会在 `~/Documents/stickies-xiao/` 建三张示例便签（p0/p1/p2.txt）并写入默认显示策略。
@@ -95,7 +95,7 @@ cp -R Stickies.widget ~/Library/Application\ Support/Übersicht/widgets/
 - 点便签标题：用文本编辑打开改全文
 - 「清已完成」：一键清掉已勾选行
 
-**命令**（`background/` 目录下，或给它加个 alias）：
+**命令**（`skills/desktop-stickies/scripts/` 目录下，或给它加个 alias）：
 
 ```bash
 ./stickies list                     # 看三张现状
@@ -135,8 +135,8 @@ printf '今日 Top 3\n☐ 任务一\n' | ./stickies set p0   # 整张重写
 
 | 路径 | 内容 |
 |---|---|
-| `background/` | 背景层便签本体：widget、CLI、示例便签、安装说明 |
-| `skill/SKILL.md` | Skill 规矩：固定槽位、标题/内容/优先级预算、显示与操作规则、通用性要求 |
+| `skills/desktop-stickies/` | 标准 Skill 包：SKILL.md + scripts/ + assets/ + references/，可单独安装 |
+| `skills/desktop-stickies/SKILL.md` | Skill 入口：触发、规矩、执行流程；细节在 references/ |
 
 ## 安全原则
 
