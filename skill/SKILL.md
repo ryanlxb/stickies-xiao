@@ -142,3 +142,4 @@ v0.2（2026-12-30）：补提醒边界（视觉提醒≠定时提醒，与提醒
 - **不覆盖桌面图标**：widget 默认挂左上角（桌面图标通常在右侧）；同时在 widget 子菜单打开 background（inBackground），使便签沉到桌面图标之下，图标照常可见可点。
 - 点击交互（勾选/删除/编辑）需要 Übersicht 交互快捷键 + 辅助功能权限，默认不启用；增删改走 CLI：`add / done / toggle / remove-line / delete / set / list / refresh`。
 - 开机常驻：Übersicht 加入登录项。
+- **位置自适应**：`stickies place auto` 读 Finder 桌面图标坐标，比较左右半区图标数，自动挂到空的一侧；`place left/right` 手动指定。装机默认跑一次 auto，桌面图标大改后重跑。

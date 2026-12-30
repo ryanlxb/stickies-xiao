@@ -12,6 +12,8 @@ const editNote = (slot) =>
   run(`open -a TextEdit "$HOME/Documents/stickies-xiao/${slot}.txt"`);
 export const command = `
 d="$HOME/Documents/stickies-xiao"
+echo "===PLACE==="
+cat "$d/place.txt" 2>/dev/null || echo left
 for s in p0 p1 p2; do
   echo "===SLOT:$s==="
   [ -f "$d/$s.txt" ] && cat "$d/$s.txt"
@@ -28,8 +30,10 @@ const SLOTS = [
 ];
 
 function parse(output) {
-  const notes = { p0: "", p1: "", p2: "" };
+  const notes = { p0: "", p1: "", p2: "", place: "left" };
   if (!output) return notes;
+  const pm = output.match(/===PLACE===\n(left|right)/);
+  if (pm) notes.place = pm[1];
   const parts = output.split(/===SLOT:(p[012])===\n?/);
   for (let i = 1; i < parts.length; i += 2) {
     notes[parts[i]] = (parts[i + 1] || "").replace(/\n+$/, "");
@@ -40,7 +44,7 @@ function parse(output) {
 export const render = ({ output, error }) => {
   const notes = parse(output);
   return (
-    <div className="rack">
+    <div className={"rack " + notes.place}>
       <div className="line" />
       {SLOTS.map((slot) => {
         const text = notes[slot.id].trim();
@@ -80,7 +84,9 @@ export const render = ({ output, error }) => {
 export const className = `
   position: fixed;
   top: 26px;
-  left: 28px; /* 默认左上角：桌面图标通常在右侧，避免覆盖 */
+}
+.rack.left { left: 28px; }
+.rack.right { right: 28px; flex-direction: row-reverse; }
   pointer-events: none;
   font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
   color: #1c2420;
