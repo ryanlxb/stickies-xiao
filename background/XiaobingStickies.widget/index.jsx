@@ -14,7 +14,7 @@ export const command = `
 d="$HOME/Documents/stickies-xiao"
 echo "===DISPLAY==="
 cat "$d/display.txt" 2>/dev/null || echo external
-system_profiler SPDisplaysDataType 2>/dev/null | awk '/Resolution:/{print $2}' | sort -u | tr '\n' ' '; echo
+system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4} /Resolution:/{r=$2} END{}' | sort -u | tr '\n' ' '; echo
 echo "===PLACE==="
 for f in "$d"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f" .txt) $(cat "$f")"; done
 for s in p0 p1 p2; do
