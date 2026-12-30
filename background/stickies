@@ -16,6 +16,8 @@ usage() {
   stickies set <p0|p1|p2>       从 stdin 全量替换一张（创建/修改同一动作）
   stickies add <p0|p1|p2> "行"  追加一行
   stickies done <p0|p1|p2> <行号>  把该行 ☐ 改成 ☑
+  stickies toggle <p0|p1|p2> <行号>  ☐/☑ 互换（widget 点击用）
+  stickies remove-line <p0|p1|p2> <行号>  删除该行（widget 点 × 用）
   stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
 EOF
 }
@@ -68,6 +70,24 @@ case "$cmd" in
     awk -v n="$n" 'NR==n{sub(/☐/,"☑")} {print}' "$f" > "$tmp"
     mv "$tmp" "$f"
     echo "第 $n 行已勾掉"
+    ;;
+  toggle)
+    f="$(slot_file "${2:?需要槽位}")"
+    n="${3:?需要行号}"
+    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    awk -v n="$n" 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo "第 $n 行已切换"
+    ;;
+  remove-line)
+    f="$(slot_file "${2:?需要槽位}")"
+    n="${3:?需要行号}"
+    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
+    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
+    awk -v n="$n" 'NR!=n{print}' "$f" > "$tmp"
+    mv "$tmp" "$f"
+    echo "第 $n 行已删除"
     ;;
   delete)
     f="$(slot_file "${2:?需要槽位}")"

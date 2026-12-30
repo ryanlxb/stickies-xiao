@@ -1,6 +1,15 @@
 // XiaobingStickies — 背景层便签（Übersicht widget）
 // 只读本地纯文本：~/Documents/stickies-xiao/{p0,p1,p2}.txt
 // 无网络、无辅助功能权限；增删改 = 改这三个文件（见同包 stickies CLI）。
+// 可点击：点 ☐/☑ 切换完成，点行尾 × 删除该行，点标题用文本编辑打开改内容。
+import { run } from "uebersicht";
+
+const toggleLine = (slot, line) =>
+  run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$t" && mv "$t" "$f"`);
+const removeLine = (slot, line) =>
+  run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR!=n{print}' "$f" > "$t" && mv "$t" "$f"`);
+const editNote = (slot) =>
+  run(`open -a TextEdit "$HOME/Documents/stickies-xiao/${slot}.txt"`);
 export const command = `
 d="$HOME/Documents/stickies-xiao"
 for s in p0 p1 p2; do
@@ -45,11 +54,21 @@ export const render = ({ output, error }) => {
           >
             <div className="pin" style={{ background: slot.pin }} />
             <div className="label">{slot.label}</div>
-            {lines.map((line, i) => (
-              <div key={i} className={i === 0 ? "title" : "item"}>
-                {line || " "}
-              </div>
-            ))}
+            {lines.map((line, i) =>
+              i === 0 ? (
+                <div key={i} className="title" title="点击编辑" onClick={() => editNote(slot.id)}>
+                  {line || " "}
+                </div>
+              ) : (
+                <div key={i} className="item">
+                  <span className="box" title="点击切换完成" onClick={() => toggleLine(slot.id, i + 1)}>
+                    {line.slice(0, 1)}
+                  </span>
+                  <span className={line.startsWith("☑") ? "done-text" : ""}>{line.slice(1)}</span>
+                  <span className="del" title="删除这一行" onClick={() => removeLine(slot.id, i + 1)}>×</span>
+                </div>
+              )
+            )}
           </div>
         );
       })}
@@ -119,7 +138,24 @@ export const className = `
     font-size: 13.5px;
     line-height: 1.55;
     word-break: break-word;
+    position: relative;
+    padding-right: 16px;
   }
+  .title { pointer-events: auto; cursor: pointer; }
+  .box { pointer-events: auto; cursor: pointer; }
+  .done-text { text-decoration: line-through; opacity: 0.55; }
+  .del {
+    pointer-events: auto;
+    cursor: pointer;
+    position: absolute;
+    right: 0;
+    top: 0;
+    opacity: 0;
+    font-size: 14px;
+    line-height: 1.4;
+  }
+  .item:hover .del { opacity: 0.55; }
+  .del:hover { opacity: 1; color: #b91c1c; }
   .err {
     font-size: 12px;
     background: rgba(255,255,255,0.85);
