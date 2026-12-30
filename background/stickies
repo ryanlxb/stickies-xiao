@@ -14,11 +14,13 @@ txt=sys.stdin.read()
 blocks=re.split(r"\n(?=\s{8}\S.*:\n)",txt)
 for b in blocks:
     if "Main Display: Yes" in b:
-        m=re.search(r"UI Looks like: (\d+)",b)
-        if m: print(m.group(1)); break
+        m=re.search(r"UI Looks like: (\d+) x (\d+)",b)
+        if m: print(m.group(1),m.group(2)); break
         m=re.search(r"Resolution: (\d+) x (\d+)( Retina)?",b)
         if m:
-            w=int(m.group(1)); print(w//2 if m.group(3) else w); break
+            w,h=int(m.group(1)),int(m.group(2))
+            if m.group(3): w,h=w//2,h//2
+            print(w,h); break
 '
 }
 
@@ -127,7 +129,7 @@ case "$cmd" in
       off)  osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to true' ;;
       *) echo "display 只能是 external / both / main / off" >&2; exit 2 ;;
     esac
-    main_logical > "$DIR/mainw.txt"; [ -s "$DIR/mainw.txt" ] || echo 0 > "$DIR/mainw.txt"
+    main_logical | awk '{print $1}' > "$DIR/mainw.txt"; [ -s "$DIR/mainw.txt" ] || echo 0 > "$DIR/mainw.txt"
     system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:' > "$DIR/screens.txt" || echo 1 > "$DIR/screens.txt"
     [ "$2" != off ] && osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to false'
     echo "显示范围已设为 $2；每块屏的位置分别用 place auto 按屏宽避开图标"
@@ -157,8 +159,10 @@ OSA
           echo "读不到桌面图标位置（可能未授权自动化），默认左上角 28,26"
         else
           # 逻辑分辨率：主屏用 Finder bounds，扩展屏用 UI Looks like；高度按比例估
-          mainW=$(main_logical); mainW=${mainW:-1512}
-          mainH=$(( mainW * 982 / 1512 ))
+          read -r mainW mainH <<EOF2
+$(main_logical)
+EOF2
+          mainW=${mainW:-1440}; mainH=${mainH:-900}
           ext=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4"x"$6}')
           screens=$(printf '%sx%s\n%s\n' "$mainW" "$mainH" "$ext" | sort -u)
           printf '%s\n' "$raw" > "$DIR/.icons.tmp"
@@ -196,7 +200,7 @@ PY
     echo "== 屏幕 =="
     system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Display Type|Resolution|UI Looks|Main Display"
     screens=$(system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:')
-    mainW=$(main_logical)
+    mainW=$(main_logical | awk '{print $1}')
     echo "屏幕数: $screens  主屏逻辑宽: ${mainW:-未知}"
     echo "== 策略与位置 =="
     echo "display: $(cat "$DIR/display.txt" 2>/dev/null || echo external)"
