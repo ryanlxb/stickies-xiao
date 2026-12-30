@@ -25,7 +25,7 @@ for s in p0 p1 p2; do
 done
 `;
 
-export const refreshFrequency = 10000; // 10s 读一次三个小文件，负载可忽略
+export const refreshFrequency = 1000; // 1s 刷新，点击近即时；只读几个小文件，负载可忽略
 
 const SLOTS = [
   { id: "p0", label: "P0 · 今日必做", bg: "#ffe98a", pin: "#0f766e", rot: "-1.6deg" },
