@@ -21,6 +21,7 @@ usage() {
   stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
   stickies display <external|both|main|off>  默认 external：≥2屏只挂扩展屏；both 双屏；main 仅主屏；off 隐藏
   stickies refresh              立即刷新桌面便签
+  stickies doctor               自检：屏幕/主屏逻辑宽/显示策略/位置/Übersicht 状态
   stickies place <auto|left|right>  挂放位置；auto 识别桌面图标在哪侧，挂到空的一侧
 EOF
 }
@@ -167,6 +168,24 @@ PY
         ;;
       *) echo "place 只能是 auto / left / right" >&2; exit 2 ;;
     esac
+    ;;
+  doctor)
+    echo "== 屏幕 =="
+    system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Display Type|Resolution|UI Looks|Main Display"
+    screens=$(system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:')
+    mainW=$(osascript -e 'tell application "Finder" to return item 3 of (bounds of window of desktop)' 2>/dev/null)
+    echo "屏幕数: $screens  主屏逻辑宽: ${mainW:-未知}"
+    echo "== 策略与位置 =="
+    echo "display: $(cat "$DIR/display.txt" 2>/dev/null || echo external)"
+    for f in "$DIR"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f"): $(cat "$f")"; done
+    echo "== 运行状态 =="
+    pgrep -x Übersicht >/dev/null && echo "Übersicht: 运行中" || echo "Übersicht: 未运行"
+    ls "$HOME/Library/Application Support/Übersicht/widgets/" 2>/dev/null | grep -i xiaobing || echo "widget: 未安装"
+    # 健壮性检查：同宽双屏时逻辑宽判定失效，必须警告
+    widths=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4}')
+    if [ "$screens" -ge 2 ] && [ -n "$widths" ] && echo "$widths" | grep -qx "$mainW"; then
+      echo "警告: 扩展屏逻辑宽与主屏相同，external 判定可能失效，请在 Übersicht 菜单手动选屏"
+    fi
     ;;
   refresh)
     osascript -e 'tell application id "tracesOf.Uebersicht" to refresh'
