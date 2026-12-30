@@ -82,12 +82,12 @@ export const render = ({ output, error }) => {
                   {line || " "}
                 </div>
               ) : (
-                <div key={i} className="item">
+                <div key={i} className="item" title="点击切换完成" onClick={() => toggleLine(slot.id, i + 1)}>
                   <span className="box" title="点击切换完成" onClick={() => toggleLine(slot.id, i + 1)}>
                     {line.slice(0, 1)}
                   </span>
                   <span className={line.startsWith("☑") ? "done-text" : ""}>{line.slice(1)}</span>
-                  <span className="del" title="删除这一行" onClick={() => removeLine(slot.id, i + 1)}>×</span>
+                  <span className="del" title="删除这一行" onClick={(e) => { e.stopPropagation(); removeLine(slot.id, i + 1); }}>×</span>
                 </div>
               )
             )}
@@ -125,8 +125,9 @@ export const className = `
     border-radius: 2px;
   }
   .note {
+    pointer-events: auto;
     position: relative;
-    width: 232px;
+    width: 252px;
     min-height: 150px;
     padding: 20px 16px 14px;
     border-radius: 3px;
@@ -158,14 +159,25 @@ export const className = `
     word-break: break-word;
   }
   .item {
-    font-size: 13.5px;
-    line-height: 1.55;
+    font-size: 14.5px;
+    line-height: 1.5;
     word-break: break-word;
     position: relative;
-    padding-right: 16px;
+    padding: 5px 30px 5px 4px;
+    margin: 2px -4px;
+    border-radius: 6px;
+    cursor: pointer;
   }
+  .item:hover { background: rgba(255,255,255,0.45); }
   .title { pointer-events: auto; cursor: pointer; }
-  .box { pointer-events: auto; cursor: pointer; }
+  .box {
+    pointer-events: auto;
+    cursor: pointer;
+    font-size: 19px;
+    line-height: 1;
+    vertical-align: -2px;
+    padding: 2px 4px 2px 0;
+  }
   .done-text { text-decoration: line-through; opacity: 0.55; }
   .del {
     pointer-events: auto;
@@ -174,8 +186,9 @@ export const className = `
     right: 0;
     top: 0;
     opacity: 0;
-    font-size: 14px;
-    line-height: 1.4;
+    font-size: 22px;
+    line-height: 1;
+    padding: 2px 6px;
   }
   .item:hover .del { opacity: 0.55; }
   .del:hover { opacity: 1; color: #b91c1c; }
