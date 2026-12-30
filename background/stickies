@@ -19,6 +19,8 @@ usage() {
   stickies toggle <p0|p1|p2> <行号>  ☐/☑ 互换（widget 点击用）
   stickies remove-line <p0|p1|p2> <行号>  删除该行（widget 点 × 用）
   stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
+  stickies display <all|main>   显示范围：所有屏幕（含扩展屏）/ 仅主屏
+  stickies refresh              立即刷新桌面便签
 EOF
 }
 
@@ -95,6 +97,18 @@ case "$cmd" in
     mkdir -p "$DIR/.trash"
     mv "$f" "$DIR/.trash/$2-$(date +%Y%m%d-%H%M%S).txt"
     echo "已摘下 $2（在 .trash 里，可恢复）"
+    ;;
+  display)
+    case "${2:?需要 all 或 main}" in
+      all)  osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+      main) osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnMainScreen of every widget to true' ;;
+      *) echo "display 只能是 all / main" >&2; exit 2 ;;
+    esac
+    echo "显示范围已设为 $2（指定单块扩展屏需在 Übersicht 菜单的 widget 子菜单里选）"
+    ;;
+  refresh)
+    osascript -e 'tell application id "tracesOf.Uebersicht" to refresh'
+    echo "已刷新"
     ;;
   *)
     usage; exit 2 ;;

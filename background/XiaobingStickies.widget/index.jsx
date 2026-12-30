@@ -80,7 +80,7 @@ export const render = ({ output, error }) => {
 export const className = `
   position: fixed;
   top: 26px;
-  right: 28px;
+  left: 28px; /* 默认左上角：桌面图标通常在右侧，避免覆盖 */
   pointer-events: none;
   font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
   color: #1c2420;
