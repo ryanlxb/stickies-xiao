@@ -19,7 +19,7 @@ usage() {
   stickies toggle <p0|p1|p2> <行号>  ☐/☑ 互换（widget 点击用）
   stickies remove-line <p0|p1|p2> <行号>  删除该行（widget 点 × 用）
   stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
-  stickies display <both|main|off>  双屏都展示 / 仅主屏 / 隐藏（只挂指定扩展屏在 Übersicht 菜单选）
+  stickies display <external|both|main|off>  默认 external：≥2屏只挂扩展屏；both 双屏；main 仅主屏；off 隐藏
   stickies refresh              立即刷新桌面便签
   stickies place <auto|left|right>  挂放位置；auto 识别桌面图标在哪侧，挂到空的一侧
 EOF
@@ -100,11 +100,15 @@ case "$cmd" in
     echo "已摘下 $2（在 .trash 里，可恢复）"
     ;;
   display)
-    case "${2:?需要 both/main/off}" in
-      both|all) osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
-      main) osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnMainScreen of every widget to true' ;;
+    case "${2:?需要 external/both/main/off}" in
+      external) echo external > "$DIR/display.txt"
+        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+      both|all) echo both > "$DIR/display.txt"
+        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+      main) echo main > "$DIR/display.txt"
+        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
       off)  osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to true' ;;
-      *) echo "display 只能是 both / main / off" >&2; exit 2 ;;
+      *) echo "display 只能是 external / both / main / off" >&2; exit 2 ;;
     esac
     [ "$2" != off ] && osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to false'
     echo "显示范围已设为 $2；每块屏的位置分别用 place auto 按屏宽避开图标"

@@ -144,3 +144,4 @@ v0.2（2026-12-30）：补提醒边界（视觉提醒≠定时提醒，与提醒
 - 开机常驻：Übersicht 加入登录项。
 - **位置自适应**：`stickies place auto` 读 Finder 桌面图标坐标，在屏幕网格上找一块不与任何图标重叠的空地（约 730×280）放便签，输出坐标与重叠数；`place left/right` 手动指定。装机默认跑一次 auto，桌面图标大改后重跑。
 - **双屏策略**：`stickies display both` 双屏都展示，`display main` 仅主屏，`display off` 隐藏；只挂指定扩展屏在 Übersicht 菜单选。每块屏的位置独立：`place auto` 按各屏分辨率分别算空地存 `place-<屏宽>.txt`，widget 按当前屏宽自动取对应位置避开该屏图标。
+- **默认扩展屏**：`display external` 为默认策略——检测到 ≥2 块屏时只在扩展屏展示（widget 在主屏不渲染），单屏正常展示；`both/main/off` 可切换。策略存 `display.txt`，装机 init 自动写入 external。
