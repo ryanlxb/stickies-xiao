@@ -3,7 +3,6 @@
 // 无网络、无辅助功能权限；增删改 = 改这三个文件（见同包 stickies CLI）。
 // 可点击：点 ☐/☑ 切换完成，点行尾 × 删除该行，点标题用文本编辑打开改内容。
 import { run } from "uebersicht";
-import { useState } from "react";
 
 const toggleLine = (slot, line) =>
   run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$t" && mv "$t" "$f"`);
@@ -57,9 +56,14 @@ function parse(output) {
   return notes;
 }
 
-export const render = ({ output, error }) => {
+export const initialState = { editor: null };
+export const updateState = (event, previousState) => {
+  if (event.type === "EDITOR") return { ...previousState, editor: event.editor };
+  return previousState;
+};
+export const render = ({ output, error, editor }, dispatch) => {
   const notes = parse(output);
-  const [editor, setEditor] = useState(null); // {slot,title,color,subs}
+  const setEditor = (ed) => dispatch({ type: "EDITOR", editor: ed });
   // 显示策略：external=有扩展屏时只挂扩展屏（主屏不渲染），both=都挂，main=只挂主屏
   const dm = (output || "").match(/===DISPLAY===\n(\w+)\n(\d+)\n(\d+)/);
   if (dm) {
