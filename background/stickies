@@ -6,6 +6,22 @@
 set -euo pipefail
 
 DIR="${STICKIES_DIR:-$HOME/Documents/stickies-xiao}"
+# 主屏逻辑宽：解析 system_profiler 主屏块，Retina 物理宽/2；不用 Finder（自动化权限不可靠）
+main_logical() {
+  system_profiler SPDisplaysDataType 2>/dev/null | python3 -c '
+import sys,re
+txt=sys.stdin.read()
+blocks=re.split(r"\n(?=\s{8}\S.*:\n)",txt)
+for b in blocks:
+    if "Main Display: Yes" in b:
+        m=re.search(r"UI Looks like: (\d+)",b)
+        if m: print(m.group(1)); break
+        m=re.search(r"Resolution: (\d+) x (\d+)( Retina)?",b)
+        if m:
+            w=int(m.group(1)); print(w//2 if m.group(3) else w); break
+'
+}
+
 
 usage() {
   cat <<'EOF'
@@ -111,7 +127,7 @@ case "$cmd" in
       off)  osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to true' ;;
       *) echo "display 只能是 external / both / main / off" >&2; exit 2 ;;
     esac
-    osascript -e 'tell application "Finder" to return item 3 of (bounds of window of desktop)' > "$DIR/mainw.txt" 2>/dev/null || echo 0 > "$DIR/mainw.txt"
+    main_logical > "$DIR/mainw.txt"; [ -s "$DIR/mainw.txt" ] || echo 0 > "$DIR/mainw.txt"
     system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:' > "$DIR/screens.txt" || echo 1 > "$DIR/screens.txt"
     [ "$2" != off ] && osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to false'
     echo "显示范围已设为 $2；每块屏的位置分别用 place auto 按屏宽避开图标"
@@ -141,8 +157,8 @@ OSA
           echo "读不到桌面图标位置（可能未授权自动化），默认左上角 28,26"
         else
           # 逻辑分辨率：主屏用 Finder bounds，扩展屏用 UI Looks like；高度按比例估
-          mainW=$(osascript -e 'tell application "Finder" to return item 3 of (bounds of window of desktop)' 2>/dev/null || echo 1512)
-          mainH=$(osascript -e 'tell application "Finder" to return item 4 of (bounds of window of desktop)' 2>/dev/null || echo 982)
+          mainW=$(main_logical); mainW=${mainW:-1512}
+          mainH=$(( mainW * 982 / 1512 ))
           ext=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4"x"$6}')
           screens=$(printf '%sx%s\n%s\n' "$mainW" "$mainH" "$ext" | sort -u)
           printf '%s\n' "$raw" > "$DIR/.icons.tmp"
@@ -180,13 +196,13 @@ PY
     echo "== 屏幕 =="
     system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Display Type|Resolution|UI Looks|Main Display"
     screens=$(system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:')
-    mainW=$(osascript -e 'tell application "Finder" to return item 3 of (bounds of window of desktop)' 2>/dev/null)
+    mainW=$(main_logical)
     echo "屏幕数: $screens  主屏逻辑宽: ${mainW:-未知}"
     echo "== 策略与位置 =="
     echo "display: $(cat "$DIR/display.txt" 2>/dev/null || echo external)"
     for f in "$DIR"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f"): $(cat "$f")"; done
     echo "== 运行状态 =="
-    pgrep -x Übersicht >/dev/null && echo "Übersicht: 运行中" || echo "Übersicht: 未运行"
+    pgrep -if uebersicht >/dev/null && echo "Übersicht: 运行中" || echo "Übersicht: 未运行"
     ls "$HOME/Library/Application Support/Übersicht/widgets/" 2>/dev/null | grep -i xiaobing || echo "widget: 未安装"
     # 健壮性检查：同宽双屏时逻辑宽判定失效，必须警告
     widths=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4}')
