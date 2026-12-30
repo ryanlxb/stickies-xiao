@@ -1,4 +1,4 @@
-# stickies-xiao
+# stickies-xiao · v1.0
 
 桌面背景层任务便签：三张便签（黄 P0 今日必做 / 粉 P1 等待阻塞 / 蓝 P2 本周项目）像晾衣架上的衣服一样挂在桌面背景层，不挡窗口、不抢焦点；增删改走命令或直接点击，1 秒刷新。
 
@@ -70,8 +70,8 @@ printf '今日 Top 3\n☐ 任务一\n' | ./stickies set p0   # 整张重写
 |---|---|---|
 | **Übersicht**（外部 App，GPL-3.0） | 必需，显示层 | 只负责把 widget 画在桌面背景层、转发点击。它读 widget 目录里的 `XiaobingStickies.widget/index.jsx`，每秒执行一次其中的只读命令拿数据。无它便签不显示，但数据文件不受影响 |
 | macOS 系统工具 | 必需，系统自带 | `bash`/`awk`/`grep`（CLI 与 widget 读写文件）、`system_profiler`（探测屏幕）、`osascript`（CLI 读桌面图标坐标、设显示范围）。不需要 Homebrew、不需要 Node/Python 包（CLI 里一小段 python3 是系统自带的） |
-| Apple Stickies（便笺 App） | **不依赖** | 调研结论：它无官方 API/CLI/AppleScript，文件导入实测生成空白便签。本项目最终不用它，调研与审计记录在 `docs/`，验证包在 `verify/` |
-| mac-stickies-mcp 等 MCP | **不依赖** | 审计过（`docs/mcp-audit.md`），结论是不装：简体中文菜单不兼容、辅助功能权限面大。本项目用 txt 文件 + CLI 替代 MCP，操作全部包裹在 Skill 的 script 里 |
+| Apple Stickies（便笺 App） | **不依赖** | 调研结论：它无官方 API/CLI/AppleScript，文件导入实测生成空白便签。本项目最终不用它 |
+| mac-stickies-mcp 等 MCP | **不依赖** | 审计过，结论是不装：简体中文菜单不兼容、辅助功能权限面大。本项目用 txt 文件 + CLI 替代 MCP，操作全部包裹在 Skill 的 script 里 |
 | 网络 | 不需要 | widget 与 CLI 均无网络请求；数据只在本机 txt 文件 |
 
 数据流一句话：**txt 文件是唯一数据源** → widget 每秒读文件画便签 → 点击/命令改文件 → 下一秒上墙。删掉 Übersicht 或 widget，任务数据还在 txt 里。
@@ -89,9 +89,6 @@ printf '今日 Top 3\n☐ 任务一\n' | ./stickies set p0   # 整张重写
 |---|---|
 | `background/` | 背景层便签本体：widget、CLI、示例便签、安装说明 |
 | `skill/SKILL.md` | Skill 规矩：固定槽位、标题/内容/优先级预算、显示与操作规则、通用性要求 |
-| `docs/research.md` | Apple Stickies 调用方式与提醒实践调研 |
-| `docs/mcp-audit.md` | mac-stickies-mcp v1.0.0 静态审计（未安装未运行） |
-| `verify/` | Stickies App 增删改验证包（导入创建实测空白，该路线已放弃） |
 
 ## 安全原则
 
