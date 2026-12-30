@@ -1,5 +1,8 @@
 # Apple Stickies 调用方式与提醒实践调研
 
+> 状态（2026-12-30 后）：本文是选型调研记录。最终路线不是 Apple Stickies + MCP，而是背景层 txt + Übersicht + CLI，见根 README。文中推荐仅作决策过程参考。
+
+
 日期：2026-12-30。问题：Stickies 适合做提醒吗？有没有官方 API/CLI？现成 MCP 哪个成熟？CLI 行不行？
 
 ## 结论先行

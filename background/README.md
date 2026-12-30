@@ -1,35 +1,36 @@
-# 背景层便签：把「晾衣架」做成真的
+# 背景层便签（本体）
 
-你 12:40 说想让便签作为背景的一部分、像晾衣架上的衣服。Stickies 做不到这一点（普通窗口），浮动在最前面又挡工作。所以我顺着这个新要求，把另一条路先做成了可试的成品——**不替换你正在验证的 Stickies 链，只是多一个能直接对比的选项**。
+三张便签像晾衣架上的衣服挂在桌面背景层：黄 P0 今日必做 / 粉 P1 等待阻塞 / 蓝 P2 本周项目。完整使用说明、依赖与外部包关系见根目录 README，本文件只讲本目录的构成与架构。
 
-## 核心洞察：换后端，增删改的难题一起消失
+## 架构
 
-- Stickies 路线：无官方 API，创建靠导入（你实测导入是空便签）或模拟按键，要辅助功能权限、抢焦点、简体菜单风险。
-- 背景层路线：便签就是 `~/Documents/stickies-xiao/` 里的三个纯文本文件（p0 黄 / p1 粉 / p2 蓝，正好是你 Skill 草案的固定槽位）。创建 = 写文件，修改 = 改文件，删除 = 移走文件。**不需要 MCP、不需要辅助功能权限、不抢焦点，agent 和你都能直接改，改完 10 秒内桌面自动刷新。**
-- 显示层用 Übersicht（免费开源的桌面 widget 引擎，macOS 12+）：widget 挂在桌面背景层，点墙纸露出桌面时便签就在；打开应用窗口时被盖住，不挡工作——正是「贴在背景上」。
+```
+~/Documents/stickies-xiao/
+  p0.txt p1.txt p2.txt     ← 唯一数据源：第一行标题，之后每行 ☐ 任务，子任务缩进
+  display.txt              ← 显示策略 external/both/main/off
+  mainw.txt screens.txt    ← CLI 探测的主屏逻辑宽/屏数，widget 只读
+  place-<逻辑宽>.txt       ← 每块屏的便签坐标（place auto 算出）
+        ↑ 读写                    ↓ 每秒读
+  stickies CLI              XiaobingStickies.widget（Übersicht 渲染）
+  （命令增删改/探测/自检）     （画便签、转发点击改文件）
+```
 
-## 包里有什么
+- **数据与显示分离**：删掉 widget/Übersicht，任务还在 txt 里；换显示层不丢数据。
+- **widget 只读文件 + 点击改文件**，无网络；不在 widget 里跑 osascript（Übersicht 无 Finder 自动化权限，会静默失败）。
+- **探测在 CLI**：屏幕数、主屏逻辑宽、桌面图标分布由 CLI 运行时探测后写文件；检查逻辑沉淀在脚本，`stickies doctor` 自检。
 
-- `XiaobingStickies.widget/index.jsx` — 晾衣绳 + 三张便签（夹子、微倾斜、空槽位自动不挂）。它只读那三个 txt，无网络、无其他命令。
-- `stickies` — 增删改 CLI：`init / list / show / set / add / done / delete`。删除是移到 `.trash/` 带时间戳，可恢复；写入是原子替换，不会读到半截。**已在我这边实测跑通**：init、set、add、done（☐→☑）、delete、list 全过。
-- `notes-example/` — 示例三张便签文本。
-- `背景层便签预览.png` — 效果示意（我画的，非实机截图）。
+## 文件
 
-## 试装步骤（约 3 分钟，需要你点头装一个新 App）
+| 文件 | 作用 |
+|---|---|
+| `XiaobingStickies.widget/index.jsx` | 晾衣绳 + 三张便签 + 新增编辑卡片；状态用 Übersicht updateState（不要 import React hooks，会崩） |
+| `stickies` | CLI：init/list/show/set/add/done/toggle/remove-line/delete/display/place/doctor/refresh |
+| `notes-example/` | 示例便签文本 |
 
-1. 从官网 tracesof.net/uebersicht 下载 Übersicht（免费开源），拖进「应用程序」并打开，菜单栏会出现它的图标。或 `brew install --cask ubersicht`。
-2. 把本包的 `XiaobingStickies.widget` 文件夹放进它的 widgets 目录（菜单栏图标 → Open Widgets Folder）。
-3. 终端跑一次 `./stickies init` 生成三张示例便签；之后 `./stickies add p0 "新任务"` 桌面上就会多一行。
-4. 想开机常驻：系统设置 → 通用 → 登录项，加入 Übersicht。
-5. 不想要了：删掉 widgets 目录里的那个文件夹、退出 Übersicht 即可，txt 文件还在，不丢内容。
+## 关键规则（详见 skill/SKILL.md）
 
-## 风险与边界（如实说）
-
-- Übersicht 是第三方 App，widget 本质能跑 shell 命令——所以只装自己审过的 widget。本包这个我写死了只 `cat` 三个本地 txt，你可以打开 index.jsx 逐行看。
-- 它的公开仓库维护不算活跃（有说法称最后提交在 2023 年底），但 2026 年的评测仍称它在 macOS Tahoe 26 上可用。你机器是 26.6.2，**没在你机器上实测过**，试装就是验证这一步；不行就卸载，零损失。
-- 背景层便签的代价：写代码全屏时看不见（被窗口盖住）。Stickies 浮动版正好相反。两者不冲突：P0 浮动一张 + 背景挂三张也可以。
-- 屏幕上不要放密钥/客户敏感信息，这条和 Skill 草案一致。
-
-## 和 Skill 的关系
-
-Skill 草案的规矩（3 槽位、颜色、标题、优先级、条数上限）原样适用，只是后端从「Stickies 窗口」换成「txt 文件」后，规矩第一次能被 agent 真正执行，而不是靠手动粘贴。定稿时把后端写成可切换即可。
+- 通用 Skill：禁止硬编码机型/分辨率/屏宽，全部运行时探测
+- 默认 ≥2 块屏只挂扩展屏；place auto 按图标坐标找空地、每屏独立位置
+- 主屏判定用逻辑分辨率，禁止物理分辨率比大小
+- 点击需 Übersicht Enable interaction + 辅助功能权限；不给权限走命令
+- 敏感信息不上屏

@@ -1,5 +1,8 @@
 # mac-stickies-mcp v1.0.0 审计报告
 
+> 状态：审计对象未安装、未运行，最终未采用（背景层 txt + CLI 替代）。本文保留作审计记录。
+
+
 审计日期：2026-12-30
 对象：wangwang0204/mac-stickies-mcp，tag v1.0.0，commit 91ee5f884d558406b42e8782004b16e159f18dde
 方法：静态源码审计（未安装、未运行、未授权任何权限）；PyPI wheel/sdist 下载后校验哈希并与源码逐文件比对。README 只作待核声明，结论以代码为准。
