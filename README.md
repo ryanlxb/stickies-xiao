@@ -5,9 +5,9 @@
 ![version](https://img.shields.io/badge/version-1.0-blue)
 ![deps](https://img.shields.io/badge/dependencies-%C3%9Cbersicht%20only-orange)
 
-![桌面效果示意图](assets/desktop.svg)
+![桌面效果](assets/desktop.png)
 
-*效果示意图：三张便签挂在桌面背景层晾衣绳上，默认只挂扩展屏并自动避开桌面图标。*
+*实机截图：三张便签挂在桌面背景层晾衣绳上，默认只挂扩展屏并自动避开桌面图标。*
 
 ## 痛点
 
