@@ -1,5 +1,43 @@
 # stickies-xiao · v1.0
 
+![platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey)
+![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-1.0-blue)
+![deps](https://img.shields.io/badge/dependencies-%C3%9Cbersicht%20only-orange)
+
+![桌面效果示意图](assets/desktop.svg)
+
+*效果示意图：三张便签挂在桌面背景层晾衣绳上，默认只挂扩展屏并自动避开桌面图标。*
+
+## 痛点
+
+- 任务记在 App 里要打开才看得见；贴桌面便签又挡窗口、抢焦点，点一下墙纸就「消失」
+- Apple Stickies 没有官方 API/CLI，自动化只能模拟按键或装来路不明的大而全 MCP，权限面大、简体中文还不兼容
+- 双屏时便签要么两屏都挂刷存在感，要么压住桌面文件夹；换台机器/分辨率又要重调位置
+- 便签易贴难清：一周后满屏同等紧急，视觉提醒失效
+
+本项目：便签挂桌面**背景层**（不挡窗口）、**txt 文件即数据源**（命令/点击/agent 都能改）、**默认只挂扩展屏并自动避开桌面图标**、固定三槽位 + 完成即清防堆积。
+
+## 功能
+
+- 三槽位便签：黄 P0 今日必做 / 粉 P1 等待阻塞 / 蓝 P2 本周项目，空槽位自动不挂
+- 点击交互：整行勾选、行尾删除、新增编辑卡片（标题/优先级/标记色/子任务）、清已完成、点标题编辑全文
+- 命令行：init/list/show/set/add/done/toggle/remove-line/delete/display/place/doctor/refresh
+- 显示策略：external（默认）/both/main/off；place auto 按图标坐标找空地、每屏独立位置
+- 自检：doctor 报告屏幕、主屏逻辑宽、策略、位置、运行状态与判定失效警告
+- 通用性：机型/分辨率/屏宽运行时探测，无硬编码；单屏/双屏、不同分辨率均可
+
+## 默认开启什么
+
+| 项 | 默认 | 怎么改 |
+|---|---|---|
+| 显示策略 | external：≥2 块屏只挂扩展屏 | `./stickies display both\|main\|off` |
+| 位置 | 左上角，`place auto` 后按图标空地 | `./stickies place auto\|left\|right` |
+| 刷新 | 1 秒 | widget 内 refreshFrequency |
+| 点击交互 | 需手动开（Übersicht Enable interaction + 辅助功能权限） | 不开则命令增删改 |
+| 开机常驻 | 需手动勾 Übersicht Launch at login | Preferences 里勾选 |
+| 数据目录 | `~/Documents/stickies-xiao/` | 环境变量 `STICKIES_DIR` |
+
 桌面背景层任务便签：三张便签（黄 P0 今日必做 / 粉 P1 等待阻塞 / 蓝 P2 本周项目）像晾衣架上的衣服一样挂在桌面背景层，不挡窗口、不抢焦点；增删改走命令或直接点击，1 秒刷新。
 
 这是一个**通用 Skill + 脚本**，不针对任何具体机型/显示器：屏幕数量、主屏逻辑分辨率、桌面图标分布全部运行时探测。
