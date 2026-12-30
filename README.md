@@ -1,45 +1,101 @@
 # stickies-xiao
 
-把 Apple Stickies（便笺）当桌面任务提醒用的整套方法：先验证非手动增删改能不能跑通，再沉淀成个人 Skill。
+桌面背景层任务便签：三张便签（黄 P0 今日必做 / 粉 P1 等待阻塞 / 蓝 P2 本周项目）像晾衣架上的衣服一样挂在桌面背景层，不挡窗口、不抢焦点；增删改走命令或直接点击，1 秒刷新。
 
-> 状态：方法调研与验证包已就绪，**尚未在真实 Mac 上完成增删改实测**。实测结果会回填到 `verify/` 清单后，再定稿 Skill。
+这是一个**通用 Skill + 脚本**，不针对任何具体机型/显示器：屏幕数量、主屏逻辑分辨率、桌面图标分布全部运行时探测。
 
-## 核心结论（2026-12-30 调研）
+## 怎么用起来（5 分钟）
 
-- Stickies 是**视觉提醒**，不是**定时提醒**：没有到期日、通知、重复，不同步 iCloud/iPhone，只在 App 打开时显示。分工：便签负责不忘，提醒事项负责准时。
-- Apple **没有**给 Stickies 官方 API：不可 AppleScript 脚本化、无 URL Scheme、无 Shortcuts 动作、无官方 CLI。所有自动化都是绕行：文件导入、模拟按键、Accessibility 操作窗口、直接读写 .rtfd 数据文件。
-- 现成 MCP/CLI 里没有「成熟、持续更新、且只做 Stickies」的：专用小 MCP（mac-stickies-mcp）安全闸门最全但维护弱；更新勤的 MacRelay / Macuse / Cueward 都是大而全的 Mac 控制工具，权限与上下文成本过高。
-- 推荐路线：先验证增删改链 → 纯 Skill 手工贴验证规矩 → 需要自动化时用专用 MCP 固定槽位复用更新，创建/删除手工或导入。
+### 1. 装 Übersicht（唯一的外部依赖）
+
+到 https://tracesof.net/uebersicht/ 下载，拖进「应用程序」并打开。它是免费开源（GPL-3.0）的桌面 widget 引擎，负责把便签画在背景层。
+
+在它的 Preferences 里勾上：
+- **Launch Übersicht when I login**（开机常驻）
+- **Enable interaction**（允许点击便签）
+
+### 2. 拉本仓库，装 widget 和数据
+
+```bash
+git clone https://github.com/ryanlxb/stickies-xiao.git
+cd stickies-xiao/background
+chmod +x stickies
+./stickies init
+cp -R XiaobingStickies.widget ~/Library/Application\ Support/Übersicht/widgets/
+```
+
+`init` 会在 `~/Documents/stickies-xiao/` 建三张示例便签（p0/p1/p2.txt）并写入默认显示策略。
+
+### 3. 设显示策略与位置
+
+```bash
+./stickies display external   # 默认：≥2 块屏只挂扩展屏，单屏正常挂
+./stickies place auto         # 识别桌面图标分布，把便签放到空地
+./stickies doctor             # 自检：屏幕/主屏逻辑宽/策略/位置/运行状态
+```
+
+### 4. 点击交互（可选）
+
+点便签勾选/删除/新增需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，点 + 添加 Übersicht 并打开开关。不给权限也能用，只是增删改走命令。
+
+## 日常使用
+
+**点击**（需第 4 步权限）：
+- 点任务行：勾选/取消完成
+- 悬停行尾 ×：删除该行
+- 点「＋ 新增」：弹出编辑卡片，填标题、选优先级（决定挂哪张便签）、标记色、子任务（每行一条）
+- 点便签标题：用文本编辑打开改全文
+- 「清已完成」：一键清掉已勾选行
+
+**命令**（`background/` 目录下，或给它加个 alias）：
+
+```bash
+./stickies list                     # 看三张现状
+./stickies add p0 "新任务"           # 加一条
+./stickies done p0 2                 # 勾掉第 2 行（标题算第 1 行）
+./stickies toggle p0 2               # 勾选/取消互换
+./stickies remove-line p0 3          # 删第 3 行
+./stickies delete p1                 # 摘下整张（进 .trash 可恢复）
+printf '今日 Top 3\n☐ 任务一\n' | ./stickies set p0   # 整张重写
+./stickies display both|main|off    # 双屏都挂 / 仅主屏 / 隐藏
+./stickies place auto|left|right    # 自动找空地 / 手动指定
+./stickies doctor                   # 自检
+```
+
+**直接改文件**：便签就是 `~/Documents/stickies-xiao/{p0,p1,p2}.txt`，第一行标题，之后每行一条 `☐ 任务`，子任务缩进两格。改完 1 秒内上墙。空文件 = 这张不挂。
+
+## 依赖与外部包关系
+
+| 依赖 | 关系 | 说明 |
+|---|---|---|
+| **Übersicht**（外部 App，GPL-3.0） | 必需，显示层 | 只负责把 widget 画在桌面背景层、转发点击。它读 widget 目录里的 `XiaobingStickies.widget/index.jsx`，每秒执行一次其中的只读命令拿数据。无它便签不显示，但数据文件不受影响 |
+| macOS 系统工具 | 必需，系统自带 | `bash`/`awk`/`grep`（CLI 与 widget 读写文件）、`system_profiler`（探测屏幕）、`osascript`（CLI 读桌面图标坐标、设显示范围）。不需要 Homebrew、不需要 Node/Python 包（CLI 里一小段 python3 是系统自带的） |
+| Apple Stickies（便笺 App） | **不依赖** | 调研结论：它无官方 API/CLI/AppleScript，文件导入实测生成空白便签。本项目最终不用它，调研与审计记录在 `docs/`，验证包在 `verify/` |
+| mac-stickies-mcp 等 MCP | **不依赖** | 审计过（`docs/mcp-audit.md`），结论是不装：简体中文菜单不兼容、辅助功能权限面大。本项目用 txt 文件 + CLI 替代 MCP，操作全部包裹在 Skill 的 script 里 |
+| 网络 | 不需要 | widget 与 CLI 均无网络请求；数据只在本机 txt 文件 |
+
+数据流一句话：**txt 文件是唯一数据源** → widget 每秒读文件画便签 → 点击/命令改文件 → 下一秒上墙。删掉 Übersicht 或 widget，任务数据还在 txt 里。
+
+## 显示规则（通用，运行时探测）
+
+- **默认扩展屏**：`display external` 时检测到 ≥2 块屏只在扩展屏展示，单屏正常展示；`both/main/off` 可切换
+- **不覆盖桌面图标**：`place auto` 读 Finder 桌面图标坐标，在每块屏上找不与图标重叠的空地；每块屏位置独立（按逻辑宽存 `place-<逻辑宽>.txt`）
+- **判定靠逻辑分辨率**：主屏逻辑宽解析 system_profiler 主屏块（UI Looks like，或 Retina 物理宽÷2），禁止物理分辨率比大小、禁止依赖 Finder 自动化权限
+- 检查逻辑全部在脚本里，`./stickies doctor` 自检并报告异常（如双屏逻辑宽相同导致判定失效）
 
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `docs/research.md` | 调用方式与提醒实践调研：官方入口核查、MCP/CLI 候选对比、推荐路线 |
-| `docs/mcp-audit.md` | mac-stickies-mcp v1.0.0 静态审计报告（未安装未运行） |
-| `verify/stickies-verify.sh` | 增删改验证脚本：只操作带唯一标记的测试便签，修改/删除前校验标记 |
-| `verify/验证清单.md` | 实测顺序与记录项 |
-| `skill/SKILL.md` | 个人 Stickies Skill 草案 v0.2（固定槽位、标题/内容/优先级预算、提醒边界、后端选择） |
-
-## 验证怎么跑
-
-在 Mac 终端里：
-
-```bash
-chmod +x verify/stickies-verify.sh
-./verify/stickies-verify.sh env
-./verify/stickies-verify.sh create-import
-./verify/stickies-verify.sh read
-./verify/stickies-verify.sh modify   # 先把测试便签点到最前
-./verify/stickies-verify.sh read
-./verify/stickies-verify.sh delete   # 先把测试便签点到最前
-./verify/stickies-verify.sh read
-```
-
-注意：模拟按键几步会覆盖剪贴板；需要辅助功能权限（系统设置 → 隐私与安全性 → 辅助功能，给终端授权）。
+| `background/` | 背景层便签本体：widget、CLI、示例便签、安装说明 |
+| `skill/SKILL.md` | Skill 规矩：固定槽位、标题/内容/优先级预算、显示与操作规则、通用性要求 |
+| `docs/research.md` | Apple Stickies 调用方式与提醒实践调研 |
+| `docs/mcp-audit.md` | mac-stickies-mcp v1.0.0 静态审计（未安装未运行） |
+| `verify/` | Stickies App 增删改验证包（导入创建实测空白，该路线已放弃） |
 
 ## 安全原则
 
-- 只操作带标记的测试便签；标记对不上立即中止。
-- 敏感信息（密码、Token、密钥、客户信息）永不上便签——便签贴在屏幕上，投屏截图都看得见。
-- 删除必须经确认；自动化后端不设删除自动批准。
+- 敏感信息（密码、Token、密钥、客户信息）永不上便签——便签贴在屏幕上，投屏截图都看得见
+- 删除整张进 `.trash/` 可恢复；删行/清已完成即时生效，操作前看清
+- 辅助功能权限只给 Übersicht 本体；不装来路不明的 MCP/CLI
+- 便签是视觉提醒不是定时提醒：到点通知交给提醒事项/日历
