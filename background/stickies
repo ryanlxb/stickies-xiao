@@ -207,7 +207,7 @@ PY
     for f in "$DIR"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f"): $(cat "$f")"; done
     echo "== 运行状态 =="
     pgrep -if uebersicht >/dev/null && echo "Übersicht: 运行中" || echo "Übersicht: 未运行"
-    ls "$HOME/Library/Application Support/Übersicht/widgets/" 2>/dev/null | grep -i xiaobing || echo "widget: 未安装"
+    ls "$HOME/Library/Application Support/Übersicht/widgets/" 2>/dev/null | grep -i stickies || echo "widget: 未安装"
     # 健壮性检查：同宽双屏时逻辑宽判定失效，必须警告
     widths=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4}')
     if [ "$screens" -ge 2 ] && [ -n "$widths" ] && echo "$widths" | grep -qx "$mainW"; then

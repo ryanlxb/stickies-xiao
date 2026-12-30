@@ -44,27 +44,34 @@
 
 ## 怎么用起来（5 分钟）
 
-### 1. 装 Übersicht（唯一的外部依赖）
+### 1. 装 Übersicht（**唯一的外部依赖**）
 
 到 https://tracesof.net/uebersicht/ 下载，拖进「应用程序」并打开。它是免费开源（GPL-3.0）的桌面 widget 引擎，负责把便签画在背景层。
 
-在它的 Preferences 里勾上：
+> [!IMPORTANT]
+> 在它的 Preferences 里勾上这两项，缺一不可：
 - **Launch Übersicht when I login**（开机常驻）
 - **Enable interaction**（允许点击便签）
 
 ### 2. 拉本仓库，装 widget 和数据
+
+> [!NOTE]
+> `init` 只建数据文件不覆盖已有内容；widget 拷贝到 Übersicht 的 widgets 目录后自动生效，无需重启。
 
 ```bash
 git clone https://github.com/ryanlxb/stickies-xiao.git
 cd stickies-xiao/background
 chmod +x stickies
 ./stickies init
-cp -R XiaobingStickies.widget ~/Library/Application\ Support/Übersicht/widgets/
+cp -R Stickies.widget ~/Library/Application\ Support/Übersicht/widgets/
 ```
 
 `init` 会在 `~/Documents/stickies-xiao/` 建三张示例便签（p0/p1/p2.txt）并写入默认显示策略。
 
 ### 3. 设显示策略与位置
+
+> [!TIP]
+> **顺序别变**：先 `display`（写判定文件）再 `place auto`（按屏算空地），最后 `doctor` 自检确认无警告。
 
 ```bash
 ./stickies display external   # 默认：≥2 块屏只挂扩展屏，单屏正常挂
@@ -73,6 +80,9 @@ cp -R XiaobingStickies.widget ~/Library/Application\ Support/Übersicht/widgets/
 ```
 
 ### 4. 点击交互（可选）
+
+> [!WARNING]
+> 辅助功能是系统级权限，只给 Übersicht 本体。不给也能用，增删改走命令，功能不缺。
 
 点便签勾选/删除/新增需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，点 + 添加 Übersicht 并打开开关。不给权限也能用，只是增删改走命令。
 
@@ -106,7 +116,7 @@ printf '今日 Top 3\n☐ 任务一\n' | ./stickies set p0   # 整张重写
 
 | 依赖 | 关系 | 说明 |
 |---|---|---|
-| **Übersicht**（外部 App，GPL-3.0） | 必需，显示层 | 只负责把 widget 画在桌面背景层、转发点击。它读 widget 目录里的 `XiaobingStickies.widget/index.jsx`，每秒执行一次其中的只读命令拿数据。无它便签不显示，但数据文件不受影响 |
+| **Übersicht**（外部 App，GPL-3.0） | 必需，显示层 | 只负责把 widget 画在桌面背景层、转发点击。它读 widget 目录里的 `Stickies.widget/index.jsx`，每秒执行一次其中的只读命令拿数据。无它便签不显示，但数据文件不受影响 |
 | macOS 系统工具 | 必需，系统自带 | `bash`/`awk`/`grep`（CLI 与 widget 读写文件）、`system_profiler`（探测屏幕）、`osascript`（CLI 读桌面图标坐标、设显示范围）。不需要 Homebrew、不需要 Node/Python 包（CLI 里一小段 python3 是系统自带的） |
 | Apple Stickies（便笺 App） | **不依赖** | 调研结论：它无官方 API/CLI/AppleScript，文件导入实测生成空白便签。本项目最终不用它 |
 | mac-stickies-mcp 等 MCP | **不依赖** | 审计过，结论是不装：简体中文菜单不兼容、辅助功能权限面大。本项目用 txt 文件 + CLI 替代 MCP，操作全部包裹在 Skill 的 script 里 |

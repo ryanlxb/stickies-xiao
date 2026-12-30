@@ -1,5 +1,5 @@
 ---
-name: xiaobing-stickies
+name: desktop-stickies
 description: 通用 Mac 桌面背景层便签系统。把任务贴到桌面背景层时必须使用：决定贴几张、每张的形态/颜色/标题/内容预算/优先级/位置/生命周期，后端是 txt 文件 + Übersicht widget + stickies CLI（不依赖 Apple Stickies、不依赖 MCP）。触发词：贴便签、桌面便签、Stickies、便笺、今日任务上屏、把这件事贴出来、整理桌面便签、更新便签。
 ---
 
@@ -101,7 +101,7 @@ description: 通用 Mac 桌面背景层便签系统。把任务贴到桌面背�
 后端：txt 文件（`~/Documents/stickies-xiao/{p0,p1,p2}.txt`）+ Übersicht 背景层 widget + `stickies` CLI。创建/修改/删除 = 写/改/移走文件，命令操作为主，不依赖 MCP、不需要辅助功能权限。
 
 硬性显示要求：
-- **扩展屏支持**：便签必须能在扩展显示器上展示。`stickies display all` 设为所有屏幕显示；只挂指定扩展屏时，在 Übersicht 菜单栏图标 → XiaobingStickies 子菜单里选该屏幕。装机默认执行一次 `display all`。
+- **扩展屏支持**：便签必须能在扩展显示器上展示。`stickies display all` 设为所有屏幕显示；只挂指定扩展屏时，在 Übersicht 菜单栏图标 → Stickies 子菜单里选该屏幕。装机默认执行一次 `display all`。
 - **不覆盖桌面图标**：widget 默认挂左上角（桌面图标通常在右侧）；同时在 widget 子菜单打开 background（inBackground），使便签沉到桌面图标之下，图标照常可见可点。
 - 点击交互（勾选/删除/编辑）需要 Übersicht 交互快捷键 + 辅助功能权限，默认不启用；增删改走 CLI：`add / done / toggle / remove-line / delete / set / list / refresh`。
 - 开机常驻：Übersicht 加入登录项。

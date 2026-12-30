@@ -11,7 +11,7 @@
   mainw.txt screens.txt    ← CLI 探测的主屏逻辑宽/屏数，widget 只读
   place-<逻辑宽>.txt       ← 每块屏的便签坐标（place auto 算出）
         ↑ 读写                    ↓ 每秒读
-  stickies CLI              XiaobingStickies.widget（Übersicht 渲染）
+  stickies CLI              Stickies.widget（Übersicht 渲染）
   （命令增删改/探测/自检）     （画便签、转发点击改文件）
 ```
 
@@ -23,7 +23,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `XiaobingStickies.widget/index.jsx` | 晾衣绳 + 三张便签 + 新增编辑卡片；状态用 Übersicht updateState（不要 import React hooks，会崩） |
+| `Stickies.widget/index.jsx` | 晾衣绳 + 三张便签 + 新增编辑卡片；状态用 Übersicht updateState（不要 import React hooks，会崩） |
 | `stickies` | CLI：init/list/show/set/add/done/toggle/remove-line/delete/display/place/doctor/refresh |
 | `notes-example/` | 示例便签文本 |
 
