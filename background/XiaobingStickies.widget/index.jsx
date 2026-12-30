@@ -14,8 +14,8 @@ export const command = `
 d="$HOME/Documents/stickies-xiao"
 echo "===DISPLAY==="
 cat "$d/display.txt" 2>/dev/null || echo external
-osascript -e 'tell application "Finder" to return item 3 of (bounds of window of desktop)' 2>/dev/null
-system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:'
+cat "$d/mainw.txt" 2>/dev/null || echo 0
+cat "$d/screens.txt" 2>/dev/null || echo 1
 echo "===PLACE==="
 for f in "$d"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f" .txt) $(cat "$f")"; done
 for s in p0 p1 p2; do
