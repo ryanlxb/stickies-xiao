@@ -15,6 +15,8 @@ const saveTask = (slot, title, color, subs) => {
     .join("\n");
   run(`printf '%s\n' '${lines}' >> "$HOME/Documents/stickies-xiao/${slot}.txt"`);
 };
+const clearDone = (slot) =>
+  run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); grep -v '☑' "$f" > "$t" || true; mv "$t" "$f"`);
 const editNote = (slot) =>
   run(`open -a TextEdit "$HOME/Documents/stickies-xiao/${slot}.txt"`);
 export const command = `
@@ -74,6 +76,38 @@ export const render = ({ output, error, editor }, dispatch) => {
     if (mode === "external" && screens >= 2 && w === mainW) return null;
     if (mode === "main" && screens >= 2 && w !== mainW) return null;
   }
+  const editorCard = editor ? (
+        <div className="editor">
+          <div className="ed-title">新增任务</div>
+          <input className="ed-input" placeholder="任务标题" autoFocus
+            value={editor.title}
+            onChange={(e) => setEditor({ ...editor, title: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Enter" && editor.title.trim()) { saveTask(editor.slot, editor.title, editor.color, editor.subs); setEditor(null); } }} />
+          <div className="ed-row">
+            <span className="ed-label">优先级</span>
+            {SLOTS.map((sl) => (
+              <button key={sl.id} className={"ed-chip" + (editor.slot === sl.id ? " on" : "")}
+                style={{ background: sl.bg }}
+                onClick={() => setEditor({ ...editor, slot: sl.id })}>{sl.id.toUpperCase()}</button>
+            ))}
+          </div>
+          <div className="ed-row">
+            <span className="ed-label">标记</span>
+            {[["", "transparent"], ["🔴 ", "#dc2626"], ["🟠 ", "#ea580c"], ["🔵 ", "#2563eb"], ["🟢 ", "#16a34a"]].map(([c, hex]) => (
+              <button key={c || "none"} className={"ed-dot" + (editor.color === c ? " on" : "")}
+                style={{ background: hex }} title={c ? "标记色" : "无标记"}
+                onClick={() => setEditor({ ...editor, color: c })}>{c ? "" : "无"}</button>
+            ))}
+          </div>
+          <textarea className="ed-subs" placeholder="子任务，每行一条（可选）" rows={3}
+            value={editor.subs}
+            onChange={(e) => setEditor({ ...editor, subs: e.target.value })} />
+          <div className="ed-actions">
+            <button className="ed-btn" onClick={() => setEditor(null)}>取消</button>
+            <button className="ed-btn primary" onClick={() => { if (editor.title.trim()) { saveTask(editor.slot, editor.title, editor.color, editor.subs); setEditor(null); } }}>挂上去</button>
+          </div>
+        </div>
+      ) : null;
   return (
     <div className="rack" style={{ left: notes.place.x + "px", top: notes.place.y + "px" }}>
       <div className="line" />
@@ -104,41 +138,16 @@ export const render = ({ output, error, editor }, dispatch) => {
                 </div>
               )
             )}
-            <div className="add" title="新增任务" onClick={() => setEditor({ slot: slot.id, title: "", color: "", subs: "" })}>＋ 新增</div>
+            <div className="note-actions">
+              <div className="add" title="新增任务" onClick={() => setEditor({ slot: slot.id, title: "", color: "", subs: "" })}>＋ 新增</div>
+              {lines.some((l) => l.includes("☑")) ? (
+                <div className="clear" title="清掉已完成" onClick={() => clearDone(slot.id)}>清已完成</div>
+              ) : null}
+            </div>
+            {editor && editor.slot === slot.id ? editorCard : null}
           </div>
         );
       })}
-      {editor ? (
-        <div className="editor">
-          <div className="ed-title">新增任务</div>
-          <input className="ed-input" placeholder="任务标题" autoFocus
-            value={editor.title}
-            onChange={(e) => setEditor({ ...editor, title: e.target.value })}
-            onKeyDown={(e) => { if (e.key === "Enter" && editor.title.trim()) { saveTask(editor.slot, editor.title, editor.color, editor.subs); setEditor(null); } }} />
-          <div className="ed-row">
-            <span className="ed-label">优先级</span>
-            {SLOTS.map((sl) => (
-              <button key={sl.id} className={"ed-chip" + (editor.slot === sl.id ? " on" : "")}
-                style={{ background: sl.bg }}
-                onClick={() => setEditor({ ...editor, slot: sl.id })}>{sl.id.toUpperCase()}</button>
-            ))}
-          </div>
-          <div className="ed-row">
-            <span className="ed-label">标记</span>
-            {["", "🔴 ", "🟠 ", "🔵 ", "🟢 "].map((c) => (
-              <button key={c || "none"} className={"ed-chip" + (editor.color === c ? " on" : "")}
-                onClick={() => setEditor({ ...editor, color: c })}>{c || "无"}</button>
-            ))}
-          </div>
-          <textarea className="ed-subs" placeholder="子任务，每行一条（可选）" rows={3}
-            value={editor.subs}
-            onChange={(e) => setEditor({ ...editor, subs: e.target.value })} />
-          <div className="ed-actions">
-            <button className="ed-btn" onClick={() => setEditor(null)}>取消</button>
-            <button className="ed-btn primary" onClick={() => { if (editor.title.trim()) { saveTask(editor.slot, editor.title, editor.color, editor.subs); setEditor(null); } }}>挂上去</button>
-          </div>
-        </div>
-      ) : null}
       {error ? <div className="err">{String(error)}</div> : null}
     </div>
   );
@@ -252,11 +261,10 @@ export const className = `
   .add:hover { opacity: 1; background: rgba(255,255,255,0.45); }
   .editor {
     pointer-events: auto;
-    position: absolute;
-    top: 100%;
-    left: 0;
-    margin-top: 18px;
-    width: 320px;
+    position: relative;
+    margin-top: 12px;
+    width: 100%;
+    box-sizing: border-box;
     background: #fffdf4;
     border-radius: 14px;
     box-shadow: 0 18px 40px rgba(0,0,0,0.35);
@@ -286,6 +294,21 @@ export const className = `
     background: rgba(28,36,32,0.08);
   }
   .ed-btn.primary { background: #0f766e; color: #fff; }
+  .note-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .note-actions .add { flex: 1; margin-top: 0; }
+  .clear {
+    pointer-events: auto; cursor: pointer;
+    padding: 6px 10px; font-size: 13px; font-weight: 700;
+    opacity: 0.55; border: 1.5px dashed rgba(28,36,32,0.35);
+    border-radius: 6px; text-align: center;
+  }
+  .clear:hover { opacity: 1; background: rgba(255,255,255,0.45); }
+  .ed-dot {
+    width: 24px; height: 24px; border-radius: 50%;
+    border: 2px solid rgba(28,36,32,0.15); cursor: pointer;
+    font-size: 11px; font-family: inherit; padding: 0;
+  }
+  .ed-dot.on { border-color: #0f766e; box-shadow: 0 0 0 2px rgba(15,118,110,0.35); }
   .err {
     font-size: 12px;
     background: rgba(255,255,255,0.85);
