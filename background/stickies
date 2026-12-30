@@ -19,7 +19,7 @@ usage() {
   stickies toggle <p0|p1|p2> <行号>  ☐/☑ 互换（widget 点击用）
   stickies remove-line <p0|p1|p2> <行号>  删除该行（widget 点 × 用）
   stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
-  stickies display <all|main>   显示范围：所有屏幕（含扩展屏）/ 仅主屏
+  stickies display <both|main|off>  双屏都展示 / 仅主屏 / 隐藏（只挂指定扩展屏在 Übersicht 菜单选）
   stickies refresh              立即刷新桌面便签
   stickies place <auto|left|right>  挂放位置；auto 识别桌面图标在哪侧，挂到空的一侧
 EOF
@@ -100,19 +100,21 @@ case "$cmd" in
     echo "已摘下 $2（在 .trash 里，可恢复）"
     ;;
   display)
-    case "${2:?需要 all 或 main}" in
-      all)  osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
+    case "${2:?需要 both/main/off}" in
+      both|all) osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
       main) osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnMainScreen of every widget to true' ;;
-      *) echo "display 只能是 all / main" >&2; exit 2 ;;
+      off)  osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to true' ;;
+      *) echo "display 只能是 both / main / off" >&2; exit 2 ;;
     esac
-    echo "显示范围已设为 $2（指定单块扩展屏需在 Übersicht 菜单的 widget 子菜单里选）"
+    [ "$2" != off ] && osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to false'
+    echo "显示范围已设为 $2；每块屏的位置分别用 place auto 按屏宽避开图标"
     ;;
   place)
     case "${2:?需要 auto/left/right}" in
       left) echo "28 26" > "$DIR/place.txt"; echo "位置已设为左上角" ;;
       right) echo "900 26" > "$DIR/place.txt"; echo "位置已设为右上角（x=900，按屏宽自行 place auto 更准）" ;;
       auto)
-        # 读 Finder 桌面图标坐标，在屏幕网格上找一块不与任何图标重叠的空地放便签
+        # 读 Finder 桌面图标全局坐标 + 所有显示器分辨率，每块屏分别找空地
         raw=$(osascript <<'OSA' 2>/dev/null
 tell application "Finder"
   set b to bounds of window of desktop
@@ -131,11 +133,17 @@ OSA
           echo "28 26" > "$DIR/place.txt"
           echo "读不到桌面图标位置（可能未授权自动化），默认左上角 28,26"
         else
-          pos=$(printf '%s\n' "$raw" | python3 -c '
+          screens=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/Resolution:/{print $2"x"$4}' | sort -u)
+          printf '%s\n' "$raw" > "$DIR/.icons.tmp"
+          for scr in $screens; do
+            W=${scr%x*}; H=${scr#*x}
+            pos=$(python3 - "$W" "$H" < "$DIR/.icons.tmp" <<'PY'
 import sys
+W,H=int(sys.argv[1]),int(sys.argv[2])
 lines=[l.split() for l in sys.stdin if l.strip()]
-W,H=map(int,lines[0]); icons=[tuple(map(int,l)) for l in lines[1:]]
-# 便签占地约 730x280；图标按 110x110 估算占地
+icons=[tuple(map(int,l)) for l in lines[1:]]
+# 图标全局坐标可能落在扩展屏（x 超出主屏宽），按本屏宽取模近似落点
+icons=[(x%W,y) for x,y in icons]
 RW,RH,IW,IH=730,280,110,110
 best=None
 for y in range(30,max(31,H-RH),20):
@@ -143,11 +151,14 @@ for y in range(30,max(31,H-RH),20):
         hit=sum(1 for ix,iy in icons if ix<x+RW and ix+IW>x and iy<y+RH and iy+IH>y)
         score=(hit,y,x)
         if best is None or score<best[0]: best=(score,x,y,hit)
-print(best[1],best[2],best[3],len(icons))
-')
-          set -- $pos
-          echo "$1 $2" > "$DIR/place.txt"
-          echo "桌面共 $4 个图标，便签放到空地 x=$1 y=$2（与 $3 个图标重叠）"
+print(best[1],best[2],best[3])
+PY
+)
+            set -- $pos
+            echo "$1 $2" > "$DIR/place-$W.txt"
+            echo "屏 ${W}x${H}：便签放 x=$1 y=$2（与 $3 个图标重叠）"
+          done
+          rm -f "$DIR/.icons.tmp"
         fi
         ;;
       *) echo "place 只能是 auto / left / right" >&2; exit 2 ;;

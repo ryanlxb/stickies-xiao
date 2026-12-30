@@ -13,7 +13,7 @@ const editNote = (slot) =>
 export const command = `
 d="$HOME/Documents/stickies-xiao"
 echo "===PLACE==="
-cat "$d/place.txt" 2>/dev/null || echo left
+for f in "$d"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f" .txt) $(cat "$f")"; done
 for s in p0 p1 p2; do
   echo "===SLOT:$s==="
   [ -f "$d/$s.txt" ] && cat "$d/$s.txt"
@@ -32,8 +32,12 @@ const SLOTS = [
 function parse(output) {
   const notes = { p0: "", p1: "", p2: "", place: { x: 28, y: 26 } };
   if (!output) return notes;
-  const pm = output.match(/===PLACE===\n(\d+) (\d+)/);
-  if (pm) notes.place = { x: +pm[1], y: +pm[2] };
+  const places = {};
+  for (const m of output.matchAll(/place(?:-(\d+))? (\d+) (\d+)/g)) {
+    places[m[1] || "default"] = { x: +m[2], y: +m[3] };
+  }
+  const w = typeof window !== "undefined" ? window.innerWidth : 0;
+  notes.place = places[w] || places.default || notes.place;
   const parts = output.split(/===SLOT:(p[012])===\n?/);
   for (let i = 1; i < parts.length; i += 2) {
     notes[parts[i]] = (parts[i + 1] || "").replace(/\n+$/, "");
