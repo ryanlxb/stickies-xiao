@@ -83,16 +83,18 @@ export const render = ({ output, error }) => {
 
 export const className = `
   position: fixed;
-  top: 26px;
-}
-.rack.left { left: 28px; }
-.rack.right { right: 28px; flex-direction: row-reverse; }
+  top: 0;
+  left: 0;
+  right: 0;
   pointer-events: none;
   font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
   color: #1c2420;
 
   .rack {
-    position: relative;
+    position: absolute;
+    top: 26px;
+    &.left { left: 28px; }
+    &.right { right: 28px; flex-direction: row-reverse; }
     display: flex;
     gap: 18px;
     align-items: flex-start;
