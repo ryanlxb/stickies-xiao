@@ -8,6 +8,8 @@ const toggleLine = (slot, line) =>
   run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$t" && mv "$t" "$f"`);
 const removeLine = (slot, line) =>
   run(`f="$HOME/Documents/stickies-xiao/${slot}.txt"; t=$(mktemp); awk -v n=${line} 'NR!=n{print}' "$f" > "$t" && mv "$t" "$f"`);
+const addLine = (slot) =>
+  run(`osascript -e 'set t to text returned of (display dialog "新增任务" default answer "" with title "Stickies")' -e 'return t' | { read -r line; [ -n "$line" ] && printf '☐ %s\n' "$line" >> "$HOME/Documents/stickies-xiao/${slot}.txt"; }`);
 const editNote = (slot) =>
   run(`open -a TextEdit "$HOME/Documents/stickies-xiao/${slot}.txt"`);
 export const command = `
@@ -91,6 +93,7 @@ export const render = ({ output, error }) => {
                 </div>
               )
             )}
+            <div className="add" title="新增一行" onClick={() => addLine(slot.id)}>＋ 新增</div>
           </div>
         );
       })}
@@ -192,6 +195,19 @@ export const className = `
   }
   .item:hover .del { opacity: 0.55; }
   .del:hover { opacity: 1; color: #b91c1c; }
+  .add {
+    pointer-events: auto;
+    cursor: pointer;
+    margin-top: 8px;
+    padding: 6px 8px;
+    font-size: 14px;
+    font-weight: 700;
+    opacity: 0.55;
+    border: 1.5px dashed rgba(28,36,32,0.35);
+    border-radius: 6px;
+    text-align: center;
+  }
+  .add:hover { opacity: 1; background: rgba(255,255,255,0.45); }
   .err {
     font-size: 12px;
     background: rgba(255,255,255,0.85);
