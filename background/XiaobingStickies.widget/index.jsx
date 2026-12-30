@@ -14,7 +14,8 @@ export const command = `
 d="$HOME/Documents/stickies-xiao"
 echo "===DISPLAY==="
 cat "$d/display.txt" 2>/dev/null || echo external
-system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4} /Resolution:/{r=$2} END{}' | sort -u | tr '\n' ' '; echo
+osascript -e 'tell application "Finder" to return item 3 of (bounds of window of desktop)' 2>/dev/null
+system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:'
 echo "===PLACE==="
 for f in "$d"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f" .txt) $(cat "$f")"; done
 for s in p0 p1 p2; do
@@ -51,14 +52,14 @@ function parse(output) {
 export const render = ({ output, error }) => {
   const notes = parse(output);
   // 显示策略：external=有扩展屏时只挂扩展屏（主屏不渲染），both=都挂，main=只挂主屏
-  const dm = (output || "").match(/===DISPLAY===\n(\w+)\n([\d ]*)/);
+  const dm = (output || "").match(/===DISPLAY===\n(\w+)\n(\d+)\n(\d+)/);
   if (dm) {
     const mode = dm[1];
-    const widths = dm[2].trim().split(/\s+/).filter(Boolean).map(Number);
+    const mainW = Number(dm[2]); // Finder 桌面 bounds = 主屏逻辑宽
+    const screens = Number(dm[3]);
     const w = typeof window !== "undefined" ? window.innerWidth : 0;
-    const mainW = Math.min(...widths); // 内置屏通常更小；同宽时以 place 文件为准
-    if (mode === "external" && widths.length >= 2 && w === mainW) return null;
-    if (mode === "main" && widths.length >= 2 && w !== mainW) return null;
+    if (mode === "external" && screens >= 2 && w === mainW) return null;
+    if (mode === "main" && screens >= 2 && w !== mainW) return null;
   }
   return (
     <div className="rack" style={{ left: notes.place.x + "px", top: notes.place.y + "px" }}>
