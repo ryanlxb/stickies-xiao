@@ -1,146 +1,860 @@
-#!/usr/bin/env bash
-# stickies — 背景层便签的增删改 CLI（文件即便签）
+#!/usr/bin/env python3
+# stickies — 卡片式桌面便签 CLI（一任务一卡 + 月度归档 + Übersicht widget 后端）
 # 数据目录：$STICKIES_DIR 或 ~/Documents/stickies-xiao
-# 槽位：p0（黄·今日） p1（粉·等待） p2（蓝·本周）
-# 删除不真删：移到 .trash/ 带时间戳，可恢复。
-set -euo pipefail
+#   cards.json            在板卡片（优先级 P0 红 / P1 橙 / P2 黄 / P3 粉 / P4 蓝）
+#   archive/YYYY-MM.md    月度归档（按完成月分文件，人可读 markdown + 内嵌 JSON 为准）
+#   history/YYYY-MM.md    变更记录（按天记录创建/泳道移动/完成/撤回/编辑/删除等，本地长期保留）
+#   .trash/               删除/迁移备份，可恢复
+# 测试钩子：STICKIES_NOW=2027-01-02T10:00:00+08:00 可覆盖当前时间（用于跨月测试）
+import argparse
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
 
-DIR="${STICKIES_DIR:-$HOME/Documents/stickies-xiao}"
-# 主屏逻辑宽：解析 system_profiler 主屏块，Retina 物理宽/2；不用 Finder（自动化权限不可靠）
-main_logical() {
-  system_profiler SPDisplaysDataType 2>/dev/null | python3 -c '
-import sys,re
-txt=sys.stdin.read()
-blocks=re.split(r"\n(?=\s{8}\S.*:\n)",txt)
-for b in blocks:
-    if "Main Display: Yes" in b:
-        m=re.search(r"UI Looks like: (\d+) x (\d+)",b)
-        if m: print(m.group(1),m.group(2)); break
-        m=re.search(r"Resolution: (\d+) x (\d+)( Retina)?",b)
-        if m:
-            w,h=int(m.group(1)),int(m.group(2))
-            if m.group(3): w,h=w//2,h//2
-            print(w,h); break
-'
+DIR = Path(os.environ.get("STICKIES_DIR") or (Path.home() / "Documents" / "stickies-xiao")).expanduser()
+ARCHIVE_DIR = DIR / "archive"
+HISTORY_DIR = DIR / "history"
+CARDS_PATH = DIR / "cards.json"
+TRASH_DIR = DIR / ".trash"
+
+PRIORITIES = ("P0", "P1", "P2", "P3", "P4")
+PRIO_LABEL = {
+    "P0": "P0 · 紧急重要（红）",
+    "P1": "P1 · 次优先（橙）",
+    "P2": "P2 · 本周重要（黄）",
+    "P3": "P3 · 等待/不急（粉）",
+    "P4": "P4 · 常规（蓝）",
 }
+DDL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$")
 
 
-usage() {
-  cat <<'EOF'
-用法：
-  stickies init                 建目录并写入三张示例便签（已有内容不覆盖）
-  stickies list                 列出三张便签现状
-  stickies show <p0|p1|p2>      看一张
-  stickies set <p0|p1|p2>       从 stdin 全量替换一张（创建/修改同一动作）
-  stickies add <p0|p1|p2> "行"  追加一行
-  stickies done <p0|p1|p2> <行号>  把该行 ☐ 改成 ☑
-  stickies toggle <p0|p1|p2> <行号>  ☐/☑ 互换（widget 点击用）
-  stickies remove-line <p0|p1|p2> <行号>  删除该行（widget 点 × 用）
-  stickies delete <p0|p1|p2>    摘下这张（移到 .trash，可恢复）
-  stickies display <external|both|main|off>  默认 external：≥2屏只挂扩展屏；both 双屏；main 仅主屏；off 隐藏
-  stickies refresh              立即刷新桌面便签
-  stickies doctor               自检：屏幕/主屏逻辑宽/显示策略/位置/Übersicht 状态
-  stickies place <auto|left|right>  挂放位置；auto 识别桌面图标在哪侧，挂到空的一侧
-EOF
-}
+# ---------- 时间 ----------
 
-slot_file() {
-  case "$1" in
-    p0|p1|p2) echo "$DIR/$1.txt" ;;
-    *) echo "槽位只能是 p0 / p1 / p2" >&2; exit 2 ;;
-  esac
-}
+def now_dt():
+    v = os.environ.get("STICKIES_NOW")
+    if v:
+        dt = datetime.fromisoformat(v)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        return dt
+    return datetime.now().astimezone()
 
-cmd="${1:-}"
-case "$cmd" in
-  init)
-    mkdir -p "$DIR/.trash"
-    [ -f "$DIR/p0.txt" ] || printf '今日 Top 3\n☐ 最重要的一件事\n☐ 第二件事\n☐ 第三件事\n' > "$DIR/p0.txt"
-    [ -f "$DIR/p1.txt" ] || printf '等待跟进\n☐ 等谁回复：\n☐ 等谁确认：\n' > "$DIR/p1.txt"
-    [ -f "$DIR/p2.txt" ] || printf '本周项目\n☐ 项目 A\n☐ 项目 B\n' > "$DIR/p2.txt"
-    echo "便签目录：$DIR"
-    ;;
-  list)
-    for s in p0 p1 p2; do
-      echo "--- $s ---"
-      [ -f "$DIR/$s.txt" ] && cat "$DIR/$s.txt" || echo "（空槽位）"
-    done
-    ;;
-  show)
-    f="$(slot_file "${2:?需要槽位}")"
-    [ -f "$f" ] && cat "$f" || echo "（空槽位）"
-    ;;
-  set)
-    f="$(slot_file "${2:?需要槽位}")"
-    mkdir -p "$DIR"
-    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
-    cat > "$tmp"
-    mv "$tmp" "$f"   # 原子替换，widget 不会读到半截
-    echo "已贴上：$f"
-    ;;
-  add)
-    f="$(slot_file "${2:?需要槽位}")"
-    mkdir -p "$DIR"
-    printf '☐ %s\n' "${3:?需要内容}" >> "$f"
-    echo "已追加到 $2"
-    ;;
-  done)
-    f="$(slot_file "${2:?需要槽位}")"
-    n="${3:?需要行号}"
-    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
-    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
-    awk -v n="$n" 'NR==n{sub(/☐/,"☑")} {print}' "$f" > "$tmp"
-    mv "$tmp" "$f"
-    echo "第 $n 行已勾掉"
-    ;;
-  toggle)
-    f="$(slot_file "${2:?需要槽位}")"
-    n="${3:?需要行号}"
-    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
-    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
-    awk -v n="$n" 'NR==n{if(/☑/)sub(/☑/,"☐");else sub(/☐/,"☑")} {print}' "$f" > "$tmp"
-    mv "$tmp" "$f"
-    echo "第 $n 行已切换"
-    ;;
-  remove-line)
-    f="$(slot_file "${2:?需要槽位}")"
-    n="${3:?需要行号}"
-    [ -f "$f" ] || { echo "槽位为空" >&2; exit 1; }
-    tmp="$(mktemp "$DIR/.tmp.XXXXXX")"
-    awk -v n="$n" 'NR!=n{print}' "$f" > "$tmp"
-    mv "$tmp" "$f"
-    echo "第 $n 行已删除"
-    ;;
-  delete)
-    f="$(slot_file "${2:?需要槽位}")"
-    [ -f "$f" ] || { echo "槽位本来就是空的"; exit 0; }
-    mkdir -p "$DIR/.trash"
-    mv "$f" "$DIR/.trash/$2-$(date +%Y%m%d-%H%M%S).txt"
-    echo "已摘下 $2（在 .trash 里，可恢复）"
-    ;;
-  display)
-    case "${2:?需要 external/both/main/off}" in
-      external) echo external > "$DIR/display.txt"
-        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
-      both|all) echo both > "$DIR/display.txt"
-        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
-      main) echo main > "$DIR/display.txt"
-        osascript -e 'tell application id "tracesOf.Uebersicht" to set showOnAllScreens of every widget to true' ;;
-      off)  osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to true' ;;
-      *) echo "display 只能是 external / both / main / off" >&2; exit 2 ;;
-    esac
-    main_logical | awk '{print $1}' > "$DIR/mainw.txt"; [ -s "$DIR/mainw.txt" ] || echo 0 > "$DIR/mainw.txt"
-    system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:' > "$DIR/screens.txt" || echo 1 > "$DIR/screens.txt"
-    [ "$2" != off ] && osascript -e 'tell application id "tracesOf.Uebersicht" to set hidden of every widget to false'
-    echo "显示范围已设为 $2；每块屏的位置分别用 place auto 按屏宽避开图标"
-    ;;
-  place)
-    case "${2:?需要 auto/left/right}" in
-      left) echo "28 26" > "$DIR/place.txt"; echo "位置已设为左上角" ;;
-      right) echo "900 26" > "$DIR/place.txt"; echo "位置已设为右上角（x=900，按屏宽自行 place auto 更准）" ;;
-      auto)
-        # 读 Finder 桌面图标全局坐标 + 所有显示器分辨率，每块屏分别找空地
-        raw=$(osascript <<'OSA' 2>/dev/null
+
+def iso(dt):
+    return dt.isoformat(timespec="seconds")
+
+
+def parse_iso(s):
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def fmt_ts(s):
+    dt = parse_iso(s)
+    return dt.strftime("%Y-%m-%d %H:%M") if dt else (s or "")
+
+
+# ---------- 文件读写 ----------
+
+def atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def norm_prio(v):
+    v = str(v or "").strip().upper()
+    if v in PRIORITIES:
+        return v
+    raise SystemExit(f"优先级只能是 p0 / p1 / p2 / p3 / p4，收到：{v!r}")
+
+
+def norm_ddl(v):
+    if v is None:
+        return None
+    v = str(v).strip()
+    if v == "" or v.lower() == "none":
+        return None
+    if not DDL_RE.match(v):
+        raise SystemExit(f"DDL 格式应为 YYYY-MM-DD 或 'YYYY-MM-DD HH:MM'，收到：{v!r}")
+    return v
+
+
+# ---------- 卡片库 ----------
+
+def new_id(store, dt):
+    seq = int(store.get("next_seq", 1))
+    existing = {c.get("id") for c in store.get("cards", [])}
+    while True:
+        cid = f"c-{dt.strftime('%Y%m%d')}-{seq:03d}"
+        seq += 1
+        if cid not in existing:
+            break
+    store["next_seq"] = seq
+    return cid
+
+
+def empty_store():
+    return {"version": 1, "next_seq": 1, "cards": []}
+
+
+def save_store(store):
+    atomic_write(CARDS_PATH, json.dumps(store, ensure_ascii=False, indent=2) + "\n")
+
+
+def migrate_legacy(quiet=False):
+    """旧 p0/p1/p2.txt（一行一条）→ cards.json。返回 store 或 None（无旧文件）。"""
+    legacy = [(p, DIR / f"{p.lower()}.txt") for p in PRIORITIES if (DIR / f"{p.lower()}.txt").exists()]
+    if not legacy:
+        return None
+    dt = now_dt()
+    cards = []
+    next_seq = 1
+    for prio, path in legacy:
+        mtime = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines[1:]:  # 第一行是旧标题
+            line = line.strip()
+            if not line or line[0] not in "☐☑◐⏸":
+                continue
+            done = line[0] == "☑"
+            text = line[1:].strip()
+            ddl = None
+            m = re.search(r"\s*·\s*(\d{2})-(\d{2})(?:\s+(\d{2}:\d{2}))?(\s*[（(].*)?$", text)
+            if m:
+                ddl = f"{mtime.year}-{m.group(1)}-{m.group(2)}" + (f" {m.group(3)}" if m.group(3) else "")
+                tail = (m.group(4) or "").strip()
+                text = (text[: m.start()].strip() + (" " + tail if tail else "")).strip()
+            cards.append({
+                "id": f"c-{mtime.strftime('%Y%m%d')}-{next_seq:03d}",
+                "priority": prio,
+                "title": text,
+                "description": "",
+                "ddl": ddl,
+                "created_at": iso(mtime),
+                "completed_at": iso(mtime) if done else None,
+                "subtasks": [],
+            })
+            next_seq += 1
+    store = {"version": 1, "next_seq": next_seq, "cards": cards}
+    save_store(store)
+    for c in cards:
+        if c.get("completed_at"):
+            archive_sync(c)
+    # 旧 txt 移到 .trash 备份，避免与 cards.json 混淆
+    backup = TRASH_DIR / f"legacy-txt-{dt.strftime('%Y%m%d-%H%M%S')}"
+    backup.mkdir(parents=True, exist_ok=True)
+    for _, path in legacy:
+        shutil.move(str(path), str(backup / path.name))
+    if not quiet:
+        print(f"已迁移旧便签 {len(cards)} 条 → {CARDS_PATH}（旧 txt 备份在 {backup}）", file=sys.stderr)
+    return store
+
+
+def load_store(quiet=False):
+    DIR.mkdir(parents=True, exist_ok=True)
+    if not CARDS_PATH.exists():
+        store = migrate_legacy(quiet=quiet)
+        if store is not None:
+            return store
+        store = empty_store()
+        save_store(store)
+        return store
+    try:
+        store = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise SystemExit(f"cards.json 读取失败：{e}")
+    store.setdefault("version", 1)
+    store.setdefault("next_seq", len(store.get("cards", [])) + 1)
+    store.setdefault("cards", [])
+    return store
+
+
+def find_card(store, cid):
+    for c in store["cards"]:
+        if c.get("id") == cid:
+            return c
+    raise SystemExit(f"找不到卡片：{cid}")
+
+
+def parse_sub_arg(s):
+    """'标题 | 描述' 或 '标题::描述' → {title, description}"""
+    for sep in (" | ", "|", "::"):
+        if sep in s:
+            t, d = s.split(sep, 1)
+            return {"title": t.strip(), "description": d.strip(), "done": False, "completed_at": None}
+    return {"title": s.strip(), "description": "", "done": False, "completed_at": None}
+
+
+# ---------- 归档（月度 markdown） ----------
+
+ARCHIVE_ENTRY_RE = re.compile(r"<!-- stickies-card: (\{.*?\}) -->")
+
+
+def read_archive(path):
+    if not path.exists():
+        return []
+    entries = []
+    for m in ARCHIVE_ENTRY_RE.finditer(path.read_text(encoding="utf-8")):
+        try:
+            entries.append(json.loads(m.group(1)))
+        except json.JSONDecodeError:
+            continue
+    return entries
+
+
+def render_entry_md(card):
+    lines = [f"### [{card['priority']}] {card['title']}", ""]
+    lines.append(f"- 状态：{'已完成' if card.get('completed_at') else '未完成'}")
+    lines.append(f"- 创建：{fmt_ts(card.get('created_at'))}")
+    if card.get("completed_at"):
+        lines.append(f"- 完成：{fmt_ts(card['completed_at'])}")
+    if card.get("ddl"):
+        lines.append(f"- DDL：{card['ddl']}")
+    if card.get("description"):
+        lines.append(f"- 描述：{card['description'].replace(chr(10), ' ')}")
+    if card.get("subtasks"):
+        lines.append("- 子任务：")
+        for st in card["subtasks"]:
+            mark = "x" if st.get("done") else " "
+            s = f"  - [{mark}] {st.get('title', '')}"
+            if st.get("done") and st.get("completed_at"):
+                s += f" — 完成 {fmt_ts(st['completed_at'])}"
+            lines.append(s)
+            if st.get("description"):
+                lines.append(f"    - 描述：{st['description'].replace(chr(10), ' ')}")
+    lines.append("")
+    lines.append("<!-- stickies-card: " + json.dumps(card, ensure_ascii=False) + " -->")
+    return "\n".join(lines)
+
+
+def write_archive(month, entries):
+    path = ARCHIVE_DIR / f"{month}.md"
+    if not entries:
+        if path.exists():
+            path.unlink()
+        return
+    entries = sorted(entries, key=lambda c: (c.get("completed_at") or "", c.get("priority", "P2")))
+    head = (
+        f"# {month} 任务归档\n\n"
+        "> 按完成月归档：跨月卡片记在完成月，创建时间见条目。\n"
+        "> 由 stickies CLI 维护（人可读部分之外，以条末内嵌 JSON 为准），请勿手改。\n\n"
+    )
+    body = "\n\n".join(render_entry_md(c) for c in entries)
+    atomic_write(path, head + body + "\n")
+
+
+def archive_remove(card_id):
+    if not ARCHIVE_DIR.exists():
+        return
+    for path in sorted(ARCHIVE_DIR.glob("*.md")):
+        entries = read_archive(path)
+        kept = [e for e in entries if e.get("id") != card_id]
+        if len(kept) != len(entries):
+            write_archive(path.stem, kept)
+
+
+def archive_sync(card):
+    """把卡片当前状态同步进归档：先全月份移除旧条目，再按完成月写入。"""
+    archive_remove(card["id"])
+    if not card.get("completed_at"):
+        return
+    month = card["completed_at"][:7]
+    entries = read_archive(ARCHIVE_DIR / f"{month}.md")
+    entries.append(copy.deepcopy(card))
+    write_archive(month, entries)
+
+
+def archive_entries_all():
+    """返回 [(month, entry)]，按完成时间排序。"""
+    out = []
+    if ARCHIVE_DIR.exists():
+        for path in sorted(ARCHIVE_DIR.glob("*.md")):
+            for e in read_archive(path):
+                out.append((path.stem, e))
+    out.sort(key=lambda t: t[1].get("completed_at") or "")
+    return out
+
+
+def archive_find(card_id):
+    for month, e in archive_entries_all():
+        if e.get("id") == card_id:
+            return month, e
+    return None, None
+
+
+# ---------- 变更记录（history/YYYY-MM.md，按天分节，本地长期保留） ----------
+
+HISTORY_EVENT_RE = re.compile(r"<!-- stickies-event: (\{.*?\}) -->")
+
+
+def strip_event_comment(line):
+    return re.sub(r"\s*<!-- stickies-event: .*? -->\s*$", "", line)
+
+
+def journal_add(action, card=None, detail="", when=None, extra=None):
+    dt = when or now_dt()
+    path = HISTORY_DIR / f"{dt.strftime('%Y-%m')}.md"
+    day = dt.strftime("%Y-%m-%d")
+    text = path.read_text(encoding="utf-8") if path.exists() else (
+        f"# {dt.strftime('%Y-%m')} 任务变更记录\n\n"
+        "> 按天记录卡片变更（创建 / 泳道移动 / 列内调序 / 编辑 / 完成 / 撤回 / 子任务 / 删除），本地归档保留。\n"
+        "> 由 stickies CLI 自动追加，请勿手改。\n\n"
+    )
+    heading = f"## {day}"
+    if heading not in text:
+        text = text.rstrip() + f"\n\n{heading}\n\n"
+    title = (card or {}).get("title", "")
+    prio = (card or {}).get("priority", "")
+    cid = (card or {}).get("id", "")
+    parts = [dt.strftime("%H:%M:%S"), action]
+    if prio:
+        parts.append(f"[{prio}]")
+    if title:
+        parts.append(title)
+    if cid:
+        parts.append(f"({cid})")
+    line = "- " + " · ".join(parts)
+    if detail:
+        line += " — " + detail.replace("\n", " ")
+    event = {"ts": iso(dt), "action": action, "card_id": cid or None,
+             "title": title, "priority": prio or None}
+    if extra:
+        event.update(extra)
+    line += " <!-- stickies-event: " + json.dumps(event, ensure_ascii=False) + " -->"
+    atomic_write(path, text.rstrip() + "\n" + line + "\n")
+
+
+def cmd_history(args):
+    target = args.target or now_dt().strftime("%Y-%m-%d")
+    if re.match(r"^\d{4}-\d{2}$", target):
+        path = HISTORY_DIR / f"{target}.md"
+        if not path.exists():
+            print(f"（{target} 无变更记录）")
+            return
+        print("\n".join(strip_event_comment(l) for l in path.read_text(encoding="utf-8").splitlines()))
+        return
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", target):
+        raise SystemExit("history 参数应为 YYYY-MM-DD 或 YYYY-MM")
+    path = HISTORY_DIR / f"{target[:7]}.md"
+    if not path.exists():
+        print(f"（{target} 无变更记录）")
+        return
+    text = path.read_text(encoding="utf-8")
+    m = re.search(rf"^## {re.escape(target)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m or not m.group(1).strip():
+        print(f"（{target} 无变更记录）")
+        return
+    print(f"## {target}")
+    print("\n".join(strip_event_comment(l) for l in m.group(1).strip().splitlines()))
+
+
+# ---------- 展示 ----------
+
+def card_line(c, with_id=True):
+    done = bool(c.get("completed_at"))
+    mark = "☑" if done else "☐"
+    parts = [f"{mark} {c['title']}"]
+    if c.get("ddl"):
+        parts.append(f"DDL {c['ddl']}")
+    if done:
+        parts.append(f"完成 {fmt_ts(c['completed_at'])}")
+    else:
+        parts.append(f"建 {fmt_ts(c.get('created_at'))}")
+    if with_id:
+        parts.append(f"[{c['id']}]")
+    return " · ".join(parts)
+
+
+def cmd_list(args):
+    store = load_store()
+    for p in PRIORITIES:
+        cards = [c for c in store["cards"] if c.get("priority") == p]
+        print(f"{PRIO_LABEL[p]}  ({len(cards)})")
+        if not cards:
+            print("  （空）")
+        for c in cards:
+            print("  " + card_line(c))
+            if c.get("description"):
+                print(f"      描述：{c['description']}")
+            for i, st in enumerate(c.get("subtasks", []), 1):
+                sm = "☑" if st.get("done") else "☐"
+                line = f"      ↳ {i}. {sm} {st.get('title', '')}"
+                if st.get("done") and st.get("completed_at"):
+                    line += f" · 完成 {fmt_ts(st['completed_at'])}"
+                print(line)
+                if st.get("description"):
+                    print(f"            描述：{st['description']}")
+
+
+def cmd_show(args):
+    store = load_store()
+    print(json.dumps(find_card(store, args.id), ensure_ascii=False, indent=2))
+
+
+def cmd_add(args):
+    store = load_store()
+    dt = now_dt()
+    priority = norm_prio(args.priority)
+    subs = [parse_sub_arg(s) for s in (args.sub or []) if s.strip()]
+    card = {
+        "id": new_id(store, dt),
+        "priority": priority,
+        "title": args.title.strip(),
+        "description": (args.desc or "").strip(),
+        "ddl": norm_ddl(args.ddl),
+        "created_at": iso(dt),
+        "completed_at": None,
+        "subtasks": subs,
+    }
+    if not card["title"]:
+        raise SystemExit("标题不能为空")
+    insert_card(store, card, bottom=args.bottom)
+    save_store(store)
+    journal_add("创建卡片", card, detail=f"优先级 {priority}" + (f"；DDL {card['ddl']}" if card["ddl"] else ""))
+    print(f"已记卡：{card['id']} [{priority}] {card['title']}")
+
+
+def cmd_add_json(args):
+    store = load_store()
+    dt = now_dt()
+    try:
+        payload = json.loads(sys.stdin.read())
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"add-json 输入不是合法 JSON：{e}")
+    priority = norm_prio(payload.get("priority"))
+    subs = []
+    for st in payload.get("subtasks") or []:
+        if isinstance(st, str):
+            st = {"title": st}
+        t = (st.get("title") or "").strip()
+        if not t:
+            continue
+        subs.append({"title": t, "description": (st.get("description") or "").strip(),
+                     "done": False, "completed_at": None})
+    card = {
+        "id": new_id(store, dt),
+        "priority": priority,
+        "title": (payload.get("title") or "").strip(),
+        "description": (payload.get("description") or "").strip(),
+        "ddl": norm_ddl(payload.get("ddl") or None),
+        "created_at": iso(dt),
+        "completed_at": None,
+        "subtasks": subs,
+    }
+    if not card["title"]:
+        raise SystemExit("标题不能为空")
+    insert_card(store, card, bottom=bool(payload.get("bottom")))
+    save_store(store)
+    journal_add("创建卡片", card, detail=f"优先级 {priority}" + (f"；DDL {card['ddl']}" if card["ddl"] else ""))
+    print(f"已记卡：{card['id']} [{priority}] {card['title']}")
+
+
+def insert_card(store, card, bottom=False):
+    """新卡默认插到同优先级列顶（列内自上而下 = 重要/紧急降序）。"""
+    cards = store["cards"]
+    if bottom:
+        idx = len(cards)
+        for i in range(len(cards) - 1, -1, -1):
+            if cards[i].get("priority") == card["priority"]:
+                idx = i + 1
+                break
+    else:
+        idx = len(cards)
+        for i, c in enumerate(cards):
+            if c.get("priority") == card["priority"]:
+                idx = i
+                break
+    cards.insert(idx, card)
+
+
+def complete_card(store, c, when=None):
+    """完成 = 写完成时间 + 写归档 + 从在板卡移除（完成即不在屏幕展示）。"""
+    c["completed_at"] = iso(when or now_dt())
+    archive_sync(c)
+    if c in store["cards"]:
+        store["cards"].remove(c)
+    save_store(store)
+    journal_add("完成", c, detail=f"归档 archive/{c['completed_at'][:7]}.md，卡片下板",
+                when=parse_iso(c["completed_at"]))
+    return c["completed_at"]
+
+
+def restore_card(store, cid):
+    """撤销完成：把卡从归档撤回并放回在板列顶。"""
+    for c in store["cards"]:
+        if c.get("id") == cid:
+            if not c.get("completed_at"):
+                raise SystemExit(f"卡片未完成，无需撤销：{cid}")
+            c["completed_at"] = None
+            archive_sync(c)
+            save_store(store)
+            journal_add("撤回完成", c, detail="重新上板")
+            return c
+    month, entry = archive_find(cid)
+    if not entry:
+        raise SystemExit(f"找不到卡片：{cid}（在板与归档都没有）")
+    card = copy.deepcopy(entry)
+    card["completed_at"] = None
+    archive_sync(card)  # 从归档移除
+    insert_card(store, card)
+    save_store(store)
+    journal_add("撤回完成", card, detail=f"重新上板 [{card['priority']}] 列顶")
+    return card
+
+
+def cmd_done(args):
+    store = load_store()
+    try:
+        c = find_card(store, args.id)
+    except SystemExit:
+        month, entry = archive_find(args.id)
+        if entry:
+            print(f"已在归档：{args.id} {entry.get('title', '')}（完成于 {fmt_ts(entry.get('completed_at'))}，见 archive/{month}.md）")
+            return
+        raise
+    done_at = complete_card(store, c)
+    print(f"已完成：{c['id']} {c['title']}（完成时间 {fmt_ts(done_at)}，归档到 archive/{c['completed_at'][:7]}.md，卡片已下板）")
+
+
+def cmd_undo(args):
+    store = load_store()
+    c = restore_card(store, args.id)
+    print(f"已撤回：{c['id']} {c['title']}（归档条目已移除，重新上板 [{c.get('priority')} 列顶]）")
+
+
+def cmd_toggle(args):
+    store = load_store()
+    on_board = next((c for c in store["cards"] if c.get("id") == args.id), None)
+    if on_board:
+        if on_board.get("completed_at"):
+            c = restore_card(store, args.id)
+            print(f"已撤回：{c['title']}（归档条目已移除，重新上板）")
+            return
+        done_at = complete_card(store, on_board)
+        print(f"已完成：{on_board['title']}（完成时间 {fmt_ts(done_at)}，已归档并下板）")
+        return
+    c = restore_card(store, args.id)
+    print(f"已撤回：{c['title']}（归档条目已移除，重新上板）")
+
+
+def cmd_sub_add(args):
+    store = load_store()
+    c = find_card(store, args.id)
+    sub = parse_sub_arg(args.title)
+    if args.desc:
+        sub["description"] = args.desc.strip()
+    c.setdefault("subtasks", []).append(sub)
+    if c.get("completed_at"):
+        archive_sync(c)
+    save_store(store)
+    journal_add("新增子任务", c, detail=f"#{len(c['subtasks'])} {sub['title']}")
+    print(f"已加子任务 #{len(c['subtasks'])}：{sub['title']}")
+
+
+def cmd_sub_toggle(args):
+    store = load_store()
+    c = find_card(store, args.id)
+    subs = c.get("subtasks", [])
+    n = args.index
+    if n < 1 or n > len(subs):
+        raise SystemExit(f"子任务序号越界：{n}（共 {len(subs)} 条）")
+    st = subs[n - 1]
+    st["done"] = not bool(st.get("done"))
+    st["completed_at"] = iso(now_dt()) if st["done"] else None
+    if c.get("completed_at"):
+        archive_sync(c)
+    save_store(store)
+    journal_add("子任务完成" if st["done"] else "子任务恢复", c,
+                detail=f"#{n} {st.get('title', '')}")
+    print(f"子任务 #{n} {'已完成' if st['done'] else '已恢复未完成'}：{st.get('title', '')}")
+
+
+def move_to_priority(store, card, new_prio):
+    """把卡片移动到目标优先级列顶；返回是否发生变化。"""
+    old = card.get("priority")
+    if old == new_prio:
+        return False
+    cards = store["cards"]
+    if card in cards:
+        cards.remove(card)
+    card["priority"] = new_prio
+    insert_card(store, card)
+    return True
+
+
+def cmd_relocate(args):
+    store = load_store()
+    c = find_card(store, args.id)
+    new_prio = norm_prio(args.priority)
+    old = c.get("priority")
+    if old == new_prio:
+        print(f"已在 {new_prio} 列：{c['title']}")
+        return
+    move_to_priority(store, c, new_prio)
+    save_store(store)
+    journal_add("泳道变更", c, detail=f"{old} → {new_prio}", extra={"from": old, "to": new_prio})
+    print(f"已移动泳道：{c['title']} [{old}] → [{new_prio}]（列顶）")
+
+
+def cmd_edit(args):
+    store = load_store()
+    c = find_card(store, args.id)
+    changes = []
+    if args.title is not None:
+        c["title"] = args.title.strip()
+        changes.append("标题")
+    if args.desc is not None:
+        c["description"] = args.desc.strip()
+        changes.append("描述")
+    if args.ddl is not None:
+        c["ddl"] = norm_ddl(args.ddl)
+        changes.append(f"DDL={c['ddl'] or '无'}")
+    if args.priority is not None:
+        new_prio = norm_prio(args.priority)
+        old_prio = c.get("priority")
+        if new_prio != old_prio:
+            move_to_priority(store, c, new_prio)
+            changes.append(f"泳道 {old_prio}→{new_prio}")
+    if c.get("completed_at"):
+        archive_sync(c)
+    save_store(store)
+    if changes:
+        journal_add("编辑卡片", c, detail="；".join(changes))
+    print(f"已更新：{c['id']}" + ("" if changes else "（无变化）"))
+
+
+def cmd_move(args):
+    store = load_store()
+    cards = store["cards"]
+    c = find_card(store, args.id)
+    prio = c.get("priority")
+    group = [x for x in cards if x.get("priority") == prio]
+    old = group.index(c)
+    if args.direction == "top":
+        new = 0
+    elif args.direction == "bottom":
+        new = len(group) - 1
+    elif args.direction == "up":
+        new = max(0, old - 1)
+    else:
+        new = min(len(group) - 1, old + 1)
+    if new == old:
+        print("已在该方向尽头")
+        return
+    group.pop(old)
+    group.insert(new, c)
+    it = iter(group)
+    cards[:] = [next(it) if x.get("priority") == prio else x for x in cards]
+    save_store(store)
+    journal_add("列内调序", c, detail=args.direction)
+    print(f"已移动：{c['title']}（{args.direction}）")
+
+
+def cmd_remove(args):
+    store = load_store()
+    c = find_card(store, args.id)
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    ts = now_dt().strftime("%Y%m%d-%H%M%S")
+    backup = TRASH_DIR / f"removed-{ts}-{c['id']}.json"
+    atomic_write(backup, json.dumps(c, ensure_ascii=False, indent=2))
+    store["cards"].remove(c)
+    if args.purge:
+        archive_remove(c["id"])
+    save_store(store)
+    journal_add("删除卡片", c, detail=f"备份 {backup.name}" + ("；归档清除" if args.purge else ""))
+    print(f"已删除：{c['title']}（备份 {backup}）" + ("，归档已清除" if args.purge else ""))
+
+
+def cmd_clear(args):
+    store = load_store()
+    prio = norm_prio(args.priority) if args.priority else None
+    kept, removed = [], 0
+    for c in store["cards"]:
+        if c.get("completed_at") and (prio is None or c.get("priority") == prio):
+            removed += 1
+            continue
+        kept.append(c)
+    store["cards"] = kept
+    save_store(store)
+    if removed:
+        journal_add("清理已完成卡片", None, detail=f"共 {removed} 张" + (f"（{prio}）" if prio else ""))
+    print(f"已清已完成卡片 {removed} 张（归档保留在 {ARCHIVE_DIR}）")
+
+
+def cmd_archive(args):
+    months = sorted(p.stem for p in ARCHIVE_DIR.glob("*.md")) if ARCHIVE_DIR.exists() else []
+    if args.list:
+        if not months:
+            print("（还没有归档）")
+            return
+        for m in months:
+            print(f"{m}.md  {len(read_archive(ARCHIVE_DIR / f'{m}.md'))} 条")
+        return
+    month = args.month or now_dt().strftime("%Y-%m")
+    if not re.match(r"^\d{4}-\d{2}$", month):
+        raise SystemExit("月份格式应为 YYYY-MM")
+    path = ARCHIVE_DIR / f"{month}.md"
+    if path.exists():
+        print(path.read_text(encoding="utf-8").rstrip())
+    else:
+        print(f"（{month} 无归档）")
+    # 跨月补充：本月创建、他月完成
+    cross = [(m, e) for m, e in archive_entries_all()
+             if (e.get("created_at") or "")[:7] == month
+             and (e.get("completed_at") or "")[:7] != month]
+    if cross:
+        print(f"\n## 本月创建、他月完成（跨月卡片，{len(cross)} 条）\n")
+        for m, e in cross:
+            print(f"- [{e['priority']}] {e['title']} · 建 {fmt_ts(e['created_at'])} · 完 {fmt_ts(e['completed_at'])} → 见 {m}.md [{e['id']}]")
+
+
+def cmd_find(args):
+    kw = args.keyword.lower()
+    hits = []
+
+    def match_card(c):
+        blob = " ".join([c.get("title", ""), c.get("description", ""),
+                         " ".join(s.get("title", "") + " " + s.get("description", "") for s in c.get("subtasks", []))])
+        return kw in blob.lower()
+
+    for m, e in archive_entries_all():
+        if match_card(e):
+            hits.append(f"[归档 {m}] {card_line(e)}")
+    store = load_store()
+    for c in store["cards"]:
+        if match_card(c):
+            hits.append(f"[在板 {c.get('priority')}] {card_line(c)}")
+    if HISTORY_DIR.exists():
+        for path in sorted(HISTORY_DIR.glob("*.md")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("- ") and kw in line.lower():
+                    hits.append(f"[变更 {path.stem}] {strip_event_comment(line)[2:]}")
+    if not hits:
+        print(f"未找到含「{args.keyword}」的卡片（已查全部月份归档 + 在板卡 + 变更记录）")
+        return
+    print("\n".join(hits))
+
+
+# ---------- 屏幕 / 显示 / 位置（沿用原逻辑） ----------
+
+def run_osascript(script):
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=15)
+        return r.returncode == 0, r.stdout.strip(), r.stderr.strip()
+    except Exception as e:  # noqa: BLE001
+        return False, "", str(e)
+
+
+def system_profiler_displays():
+    try:
+        r = subprocess.run(["system_profiler", "SPDisplaysDataType"], capture_output=True, text=True, timeout=30)
+        return r.stdout
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def main_logical():
+    """返回主屏逻辑分辨率 (w, h)；解析 system_profiler 主屏块，Retina 物理宽高÷2。"""
+    txt = system_profiler_displays()
+    blocks = re.split(r"\n(?=\s{8}\S.*:\n)", txt)
+    for b in blocks:
+        if "Main Display: Yes" in b:
+            m = re.search(r"UI Looks like: (\d+) x (\d+)", b)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+            m = re.search(r"Resolution: (\d+) x (\d+)( Retina)?", b)
+            if m:
+                w, h = int(m.group(1)), int(m.group(2))
+                if m.group(3):
+                    w, h = w // 2, h // 2
+                return w, h
+    return 0, 0
+
+
+def screens_count():
+    return sum(1 for line in system_profiler_displays().splitlines() if "Resolution:" in line)
+
+
+def write_screen_meta():
+    DIR.mkdir(parents=True, exist_ok=True)
+    w, _ = main_logical()
+    atomic_write(DIR / "mainw.txt", f"{w}\n")
+    atomic_write(DIR / "screens.txt", f"{max(1, screens_count())}\n")
+    return w
+
+
+def osa_set_widgets(prop, value):
+    ok, _, err = run_osascript(
+        f'tell application id "tracesOf.Uebersicht" to set {prop} of every widget to {value}'
+    )
+    if not ok:
+        print(f"警告：Übersicht 未响应（{err}），设置将在 App 启动后生效", file=sys.stderr)
+
+
+def cmd_display(args):
+    DIR.mkdir(parents=True, exist_ok=True)
+    mode = args.mode
+    if mode == "all":
+        mode = "both"
+    if mode not in ("external", "both", "main", "off"):
+        raise SystemExit("display 只能是 external / both / main / off")
+    atomic_write(DIR / "display.txt", mode + "\n")
+    write_screen_meta()
+    if mode == "off":
+        osa_set_widgets("hidden", "true")
+    else:
+        osa_set_widgets("showOnAllScreens", "true")
+        osa_set_widgets("hidden", "false")
+    print(f"显示范围已设为 {mode}；每块屏的位置分别用 place auto 按屏宽避开图标")
+
+
+def grid_find(icons, W, H):
+    RW, RH, IW, IH = 1500, 420, 110, 110
+    best = None
+    for y in range(30, max(31, H - RH), 20):
+        for x in range(20, max(21, W - RW), 20):
+            hit = sum(1 for ix, iy in icons if ix < x + RW and ix + IW > x and iy < y + RH and iy + IH > y)
+            score = (hit, y, x)
+            if best is None or score < best[0]:
+                best = (score, x, y, hit)
+    return best[1], best[2], best[3]
+
+
+def cmd_place(args):
+    DIR.mkdir(parents=True, exist_ok=True)
+    mode = args.mode
+    if mode == "left":
+        atomic_write(DIR / "place.txt", "28 26\n")
+        print("位置已设为左上角")
+        return
+    if mode == "right":
+        atomic_write(DIR / "place.txt", "900 26\n")
+        print("位置已设为右上角（x=900，按屏宽自行 place auto 更准）")
+        return
+    if mode != "auto":
+        raise SystemExit("place 只能是 auto / left / right")
+    script = '''
 tell application "Finder"
   set b to bounds of window of desktop
   set out to (item 3 of b as text) & " " & (item 4 of b as text)
@@ -152,72 +866,265 @@ tell application "Finder"
   end repeat
   return out
 end tell
-OSA
-)
-        if [ -z "$raw" ]; then
-          echo "28 26" > "$DIR/place.txt"
-          echo "读不到桌面图标位置（可能未授权自动化），默认左上角 28,26"
-        else
-          # 逻辑分辨率：主屏用 Finder bounds，扩展屏用 UI Looks like；高度按比例估
-          read -r mainW mainH <<EOF2
-$(main_logical)
-EOF2
-          mainW=${mainW:-1440}; mainH=${mainH:-900}
-          ext=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4"x"$6}')
-          screens=$(printf '%sx%s\n%s\n' "$mainW" "$mainH" "$ext" | sort -u)
-          printf '%s\n' "$raw" > "$DIR/.icons.tmp"
-          for scr in $screens; do
-            W=${scr%x*}; H=${scr#*x}
-            pos=$(python3 - "$W" "$H" < "$DIR/.icons.tmp" <<'PY'
-import sys
-W,H=int(sys.argv[1]),int(sys.argv[2])
-lines=[l.split() for l in sys.stdin if l.strip()]
-icons=[tuple(map(int,l)) for l in lines[1:]]
-# 图标全局坐标可能落在扩展屏（x 超出主屏宽），按本屏宽取模近似落点
-icons=[(x%W,y) for x,y in icons]
-RW,RH,IW,IH=730,280,110,110
-best=None
-for y in range(30,max(31,H-RH),20):
-    for x in range(20,max(21,W-RW),20):
-        hit=sum(1 for ix,iy in icons if ix<x+RW and ix+IW>x and iy<y+RH and iy+IH>y)
-        score=(hit,y,x)
-        if best is None or score<best[0]: best=(score,x,y,hit)
-print(best[1],best[2],best[3])
-PY
-)
-            set -- $pos
-            echo "$1 $2" > "$DIR/place-$W.txt"
-            echo "屏 ${W}x${H}：便签放 x=$1 y=$2（与 $3 个图标重叠）"
-          done
-          rm -f "$DIR/.icons.tmp"
-        fi
-        ;;
-      *) echo "place 只能是 auto / left / right" >&2; exit 2 ;;
-    esac
-    ;;
-  doctor)
-    set +e
-    echo "== 屏幕 =="
-    system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Display Type|Resolution|UI Looks|Main Display"
-    screens=$(system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:')
-    mainW=$(main_logical | awk '{print $1}')
-    echo "屏幕数: $screens  主屏逻辑宽: ${mainW:-未知}"
-    echo "== 策略与位置 =="
-    echo "display: $(cat "$DIR/display.txt" 2>/dev/null || echo external)"
-    for f in "$DIR"/place*.txt; do [ -f "$f" ] && echo "$(basename "$f"): $(cat "$f")"; done
-    echo "== 运行状态 =="
-    pgrep -if uebersicht >/dev/null && echo "Übersicht: 运行中" || echo "Übersicht: 未运行"
-    ls "$HOME/Library/Application Support/Übersicht/widgets/" 2>/dev/null | grep -i stickies || echo "widget: 未安装"
-    # 健壮性检查：同宽双屏时逻辑宽判定失效，必须警告
-    widths=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/UI Looks like:/{print $4}')
-    if [ "$screens" -ge 2 ] && [ -n "$widths" ] && echo "$widths" | grep -qx "$mainW"; then
-      echo "警告: 扩展屏逻辑宽与主屏相同，external 判定可能失效，请在 Übersicht 菜单手动选屏"
-    fi
-    ;;
-  refresh)
-    osascript -e 'tell application id "tracesOf.Uebersicht" to refresh'
-    echo "已刷新"
-    ;;
-  *)
-    usage; exit 2 ;;
-esac
+'''
+    ok, raw, _ = run_osascript(script)
+    if not ok or not raw:
+        atomic_write(DIR / "place.txt", "28 26\n")
+        print("读不到桌面图标位置（可能未授权自动化），默认左上角 28,26")
+        return
+    lines = [l.split() for l in raw.splitlines() if l.strip()]
+    icons_global = [(int(a), int(b)) for a, b in lines[1:]]
+    prof = system_profiler_displays()
+    mainW, mainH = main_logical()
+    if not mainW or not mainH:
+        mainW, mainH = 1440, 900  # 通用兜底，探测失败时用
+    ext = re.findall(r"UI Looks like: (\d+) x (\d+)", prof)
+    screens = {(mainW, mainH)} | {(int(w), int(h)) for w, h in ext}
+    for W, H in sorted(screens):
+        icons = [(x % W, y) for x, y in icons_global]
+        x, y, hit = grid_find(icons, W, H)
+        atomic_write(DIR / f"place-{W}.txt", f"{x} {y}\n")
+        print(f"屏 {W}x{H}：便签放 x={x} y={y}（与 {hit} 个图标重叠）")
+
+
+def cmd_refresh(args):
+    ok, _, err = run_osascript('tell application id "tracesOf.Uebersicht" to refresh')
+    if ok:
+        print("已刷新")
+    else:
+        print(f"刷新失败：{err}", file=sys.stderr)
+
+
+def cmd_doctor(args):
+    prof = system_profiler_displays()
+    print("== 屏幕 ==")
+    for line in prof.splitlines():
+        if any(k in line for k in ("Display Type", "Resolution", "UI Looks", "Main Display")):
+            print(line)
+    sc = screens_count()
+    mw, mh = main_logical()
+    print(f"屏幕数: {sc}  主屏逻辑分辨率: {f'{mw}x{mh}' if mw else '未知'}")
+    print("== 策略与位置 ==")
+    disp = (DIR / "display.txt").read_text().strip() if (DIR / "display.txt").exists() else "external"
+    print(f"display: {disp}")
+    for f in sorted(DIR.glob("place*.txt")):
+        print(f"{f.name}: {f.read_text().strip()}")
+    print("== 运行状态 ==")
+    r = subprocess.run(["pgrep", "-if", "uebersicht"], capture_output=True, text=True)
+    print("Übersicht: " + ("运行中" if r.stdout.strip() else "未运行"))
+    widgets_dir = Path.home() / "Library" / "Application Support" / "Übersicht" / "widgets"
+    w = [p.name for p in widgets_dir.glob("*") if "stickies" in p.name.lower()] if widgets_dir.exists() else []
+    print("widget: " + (", ".join(w) if w else "未安装"))
+    widths = re.findall(r"UI Looks like: (\d+)", prof)
+    if sc >= 2 and str(mw) in widths:
+        print("警告: 扩展屏逻辑宽与主屏相同，external 判定可能失效，请在 Übersicht 菜单手动选屏")
+    print("== 卡片与归档 ==")
+    if CARDS_PATH.exists():
+        store = load_store()
+        counts = {p: sum(1 for c in store["cards"] if c.get("priority") == p) for p in PRIORITIES}
+        done = sum(1 for c in store["cards"] if c.get("completed_at"))
+        detail = " / ".join(f"{p} {counts[p]}" for p in PRIORITIES)
+        print(f"在板卡片: {len(store['cards'])}（{detail}，其中已完成残留 {done}）")
+    else:
+        print("cards.json 尚未创建")
+    if ARCHIVE_DIR.exists():
+        ms = sorted(ARCHIVE_DIR.glob("*.md"))
+        print("归档月份: " + (", ".join(m.stem for m in ms) if ms else "（无）"))
+    else:
+        print("归档目录: （无）")
+    if HISTORY_DIR.exists():
+        hms = sorted(HISTORY_DIR.glob("*.md"))
+        print("变更记录月份: " + (", ".join(m.stem for m in hms) if hms else "（无）"))
+    else:
+        print("变更记录目录: （无）")
+    cli_link = Path.home() / ".local" / "bin" / "stickies"
+    print("CLI 软链: " + (str(cli_link.resolve()) if cli_link.exists() else "未安装（widget 需要 ~/.local/bin/stickies）"))
+
+
+def cmd_init(args):
+    DIR.mkdir(parents=True, exist_ok=True)
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    if not CARDS_PATH.exists():
+        load_store()
+    if not (DIR / "display.txt").exists():
+        atomic_write(DIR / "display.txt", "external\n")
+    write_screen_meta()
+    print(f"便签目录：{DIR}")
+    print("数据：cards.json（在板卡） + archive/YYYY-MM.md（月度归档） + history/YYYY-MM.md（变更记录）")
+    print("常用：stickies add p0 \"标题\" --ddl 2026-12-31 --desc 描述 --sub \"子任务 | 描述\" · stickies list · stickies relocate <id> <p0-p4> · stickies history [YYYY-MM-DD] · stickies done <id> · stickies archive")
+
+
+def cmd_board(args):
+    """widget 用：输出一坨 JSON（display/screens/places/cards/now）。"""
+    store = load_store(quiet=True)
+    places = {}
+    for f in sorted(DIR.glob("place*.txt")):
+        stem = f.stem
+        key = "default" if stem == "place" else stem.split("-", 1)[1]
+        try:
+            x, y = f.read_text().split()
+            places[key] = [int(x), int(y)]
+        except (ValueError, OSError):
+            continue
+    disp = (DIR / "display.txt").read_text().strip() if (DIR / "display.txt").exists() else "external"
+    try:
+        mainw = int((DIR / "mainw.txt").read_text().strip())
+    except (OSError, ValueError):
+        mainw = 0
+    try:
+        screens = int((DIR / "screens.txt").read_text().strip())
+    except (OSError, ValueError):
+        screens = 1
+    out = {
+        "display": disp,
+        "mainw": mainw,
+        "screens": screens,
+        "places": places,
+        "now": iso(now_dt()),
+        "cards": [c for c in store["cards"] if not c.get("completed_at")],
+    }
+    sys.stdout.write(json.dumps(out, ensure_ascii=False))
+
+
+def cmd_migrate(args):
+    if CARDS_PATH.exists():
+        print("cards.json 已存在，无需迁移")
+        return
+    store = migrate_legacy()
+    if store is None:
+        print("没有找到旧 p0/p1/p2.txt")
+        return
+    print(f"已迁移 {len(store['cards'])} 条到 {CARDS_PATH}")
+
+
+# ---------- argparse ----------
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="stickies",
+        description="卡片式桌面便签 CLI：一任务一卡，横向 P0/P1/P2，月度 markdown 归档",
+    )
+    sub = p.add_subparsers(dest="cmd")
+
+    sp = sub.add_parser("init", help="初始化目录")
+    sp.set_defaults(fn=cmd_init)
+
+    sp = sub.add_parser("migrate", help="把旧 p0/p1/p2.txt 迁移成卡片")
+    sp.set_defaults(fn=cmd_migrate)
+
+    sp = sub.add_parser("add", help="新增卡片：add <p0|p1|p2> <标题> [--desc] [--ddl] [--sub]")
+    sp.add_argument("priority")
+    sp.add_argument("title")
+    sp.add_argument("--desc", default="", help="任务描述")
+    sp.add_argument("--ddl", default=None, help="YYYY-MM-DD 或 'YYYY-MM-DD HH:MM'")
+    sp.add_argument("--sub", action="append", help="子任务：'标题' 或 '标题 | 描述'，可重复")
+    sp.add_argument("--bottom", action="store_true", help="插到列底（默认插列顶）")
+    sp.set_defaults(fn=cmd_add)
+
+    sp = sub.add_parser("add-json", help="从 stdin 读 JSON 新增卡片（widget 用）")
+    sp.set_defaults(fn=cmd_add_json)
+
+    sp = sub.add_parser("list", help="列出三列卡片")
+    sp.set_defaults(fn=cmd_list)
+
+    sp = sub.add_parser("show", help="查看一张卡（JSON）")
+    sp.add_argument("id")
+    sp.set_defaults(fn=cmd_show)
+
+    sp = sub.add_parser("done", help="标记完成（写完成时间并归档）")
+    sp.add_argument("id")
+    sp.set_defaults(fn=cmd_done)
+
+    sp = sub.add_parser("undo", help="取消完成（移出归档）")
+    sp.add_argument("id")
+    sp.set_defaults(fn=cmd_undo)
+
+    sp = sub.add_parser("toggle", help="切换完成状态")
+    sp.add_argument("id")
+    sp.set_defaults(fn=cmd_toggle)
+
+    sp = sub.add_parser("sub-toggle", help="切换子任务完成：sub-toggle <卡id> <序号1起>")
+    sp.add_argument("id")
+    sp.add_argument("index", type=int)
+    sp.set_defaults(fn=cmd_sub_toggle)
+
+    sp = sub.add_parser("sub-add", help="给卡加子任务")
+    sp.add_argument("id")
+    sp.add_argument("title")
+    sp.add_argument("--desc", default="")
+    sp.set_defaults(fn=cmd_sub_add)
+
+    sp = sub.add_parser("edit", help="改卡：--title/--desc/--ddl/--priority")
+    sp.add_argument("id")
+    sp.add_argument("--title", default=None)
+    sp.add_argument("--desc", default=None)
+    sp.add_argument("--ddl", default=None, help="YYYY-MM-DD[ HH:MM] 或 none")
+    sp.add_argument("--priority", default=None)
+    sp.set_defaults(fn=cmd_edit)
+
+    sp = sub.add_parser("move", help="同优先级列内调序：move <id> up|down|top|bottom")
+    sp.add_argument("id")
+    sp.add_argument("direction", choices=["up", "down", "top", "bottom"])
+    sp.set_defaults(fn=cmd_move)
+
+    sp = sub.add_parser("relocate", help="把卡片移动到目标泳道列顶：relocate <id> <p0|p1|p2|p3|p4>")
+    sp.add_argument("id")
+    sp.add_argument("priority")
+    sp.set_defaults(fn=cmd_relocate)
+
+    sp = sub.add_parser("history", help="查看变更记录：history [YYYY-MM-DD | YYYY-MM]（默认今天）")
+    sp.add_argument("target", nargs="?", default=None)
+    sp.set_defaults(fn=cmd_history)
+
+    sp = sub.add_parser("remove", help="删卡（备份到 .trash）")
+    sp.add_argument("id")
+    sp.add_argument("--purge", action="store_true", help="同时从归档清除（若已完成）")
+    sp.set_defaults(fn=cmd_remove)
+
+    sp = sub.add_parser("clear", help="清掉已完成卡片（归档保留）；可限定 p0/p1/p2")
+    sp.add_argument("priority", nargs="?", default=None)
+    sp.set_defaults(fn=cmd_clear)
+
+    sp = sub.add_parser("archive", help="查看月度归档：archive [YYYY-MM] [--list]")
+    sp.add_argument("month", nargs="?", default=None)
+    sp.add_argument("--list", action="store_true")
+    sp.set_defaults(fn=cmd_archive)
+
+    sp = sub.add_parser("find", help="跨全部月份归档 + 在板卡搜索关键词")
+    sp.add_argument("keyword")
+    sp.set_defaults(fn=cmd_find)
+
+    sp = sub.add_parser("board", help="输出 widget 用 JSON")
+    sp.set_defaults(fn=cmd_board)
+
+    sp = sub.add_parser("display", help="显示范围：external/both/main/off")
+    sp.add_argument("mode")
+    sp.set_defaults(fn=cmd_display)
+
+    sp = sub.add_parser("place", help="挂放位置：auto/left/right")
+    sp.add_argument("mode", choices=["auto", "left", "right"])
+    sp.set_defaults(fn=cmd_place)
+
+    sp = sub.add_parser("refresh", help="立即刷新桌面便签")
+    sp.set_defaults(fn=cmd_refresh)
+
+    sp = sub.add_parser("doctor", help="自检：屏幕/策略/位置/Übersicht/卡片/归档")
+    sp.set_defaults(fn=cmd_doctor)
+
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "fn", None):
+        parser.print_help()
+        return 2
+    args.fn(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

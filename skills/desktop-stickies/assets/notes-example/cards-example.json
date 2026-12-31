@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "next_seq": 3,
+  "cards": [
+    {
+      "id": "c-20261231-001",
+      "priority": "P0",
+      "title": "[示例] 交付权限/账号 review 结论",
+      "description": "整理清单后发对方确认；确认后同步更新账号表。",
+      "ddl": "2026-12-31",
+      "created_at": "2026-12-31T09:00:00+08:00",
+      "completed_at": null,
+      "subtasks": [
+        {
+          "title": "整理权限清单",
+          "description": "对照 RBAC 角色与现有账号",
+          "done": false,
+          "completed_at": null
+        },
+        {
+          "title": "发对方确认",
+          "description": "",
+          "done": false,
+          "completed_at": null
+        }
+      ]
+    },
+    {
+      "id": "c-20261231-002",
+      "priority": "P2",
+      "title": "[示例] 补充资源信息",
+      "description": "",
+      "ddl": null,
+      "created_at": "2026-12-31T09:05:00+08:00",
+      "completed_at": null,
+      "subtasks": []
+    }
+  ]
+}
