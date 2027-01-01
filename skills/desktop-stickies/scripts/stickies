@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-# stickies — 卡片式桌面便签 CLI（一任务一卡 + 月度归档 + Übersicht widget 后端）
+# stickies — 卡片式桌面便签 CLI（一任务一卡 + 状态 + 月度归档 + Übersicht widget 后端）
 # 数据目录：$STICKIES_DIR 或 ~/Documents/stickies-xiao
-#   cards.json            在板卡片（优先级 P0 红 / P1 橙 / P2 黄 / P3 粉 / P4 蓝）
-#   archive/YYYY-MM.md    月度归档（按完成月分文件，人可读 markdown + 内嵌 JSON 为准）
-#   history/YYYY-MM.md    变更记录（按天记录创建/泳道移动/完成/撤回/编辑/删除等，本地长期保留）
+#   cards.json            在板卡片（优先级 P0 红 / P1 橙 / P2 黄 / P3 粉 / P4 蓝；状态 todo/doing/paused/blocked）
+#   archive/YYYY-MM.md    月度归档（已完成 / 已取消，按结束月分文件，人可读 markdown + 内嵌 JSON 为准）
+#   history/YYYY-MM.md    变更记录（按天记录创建/状态/泳道/子任务/编辑/完成/取消/撤回/删除等，本地长期保留）
+#   config.json           配置（lang: auto | zh | en；author: 评论作者/操作人显示名，缺省用系统登录名；
+#                         layout: swimlane 泳道 | clothesline 晾衣架，只决定 widget 怎么摆卡片，缺省 swimlane）
 #   .trash/               删除/迁移备份，可恢复
-# 测试钩子：STICKIES_NOW=2027-01-02T10:00:00+08:00 可覆盖当前时间（用于跨月测试）
+# 卡片内 timeline[]：评论 + 状态变更记录（只归属该卡，只在卡片详情时间线展示；卡面/列表不显示）
+# 测试钩子：STICKIES_NOW=2027-01-02T10:00:00+08:00 覆盖当前时间；STICKIES_LANG=zh|en 覆盖语言；
+#           STICKIES_AUTHOR=名字 覆盖评论作者/操作人；STICKIES_LAYOUT=swimlane|clothesline 覆盖布局模式
 import argparse
 import copy
+import getpass
 import json
 import os
 import re
@@ -15,24 +20,187 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 DIR = Path(os.environ.get("STICKIES_DIR") or (Path.home() / "Documents" / "stickies-xiao")).expanduser()
 ARCHIVE_DIR = DIR / "archive"
 HISTORY_DIR = DIR / "history"
 CARDS_PATH = DIR / "cards.json"
+CONFIG_PATH = DIR / "config.json"
 TRASH_DIR = DIR / ".trash"
 
 PRIORITIES = ("P0", "P1", "P2", "P3", "P4")
 PRIO_LABEL = {
-    "P0": "P0 · 紧急重要（红）",
-    "P1": "P1 · 次优先（橙）",
-    "P2": "P2 · 本周重要（黄）",
-    "P3": "P3 · 等待/不急（粉）",
-    "P4": "P4 · 常规（蓝）",
+    "P0": ("P0 · 紧急重要（红）", "P0 · Urgent & important (red)"),
+    "P1": ("P1 · 次优先（橙）", "P1 · Next priority (orange)"),
+    "P2": ("P2 · 本周重要（黄）", "P2 · This week (yellow)"),
+    "P3": ("P3 · 不急/以后（粉）", "P3 · Later / not urgent (pink)"),
+    "P4": ("P4 · 常规（蓝）", "P4 · Routine (blue)"),
 }
+STATUSES = ("todo", "doing", "paused", "blocked")
+TERMINAL_STATUSES = ("done", "canceled")
+ALL_STATUSES = STATUSES + TERMINAL_STATUSES
+STATUS_LABEL = {
+    "todo": ("未开始", "Not started"),
+    "doing": ("进行中", "In progress"),
+    "paused": ("暂停", "Paused"),
+    "blocked": ("阻塞", "Blocked"),
+    "done": ("已完成", "Done"),
+    "canceled": ("已取消", "Canceled"),
+}
+ACTION_LABELS = {
+    "create": ("创建卡片", "Card created"),
+    "edit": ("编辑卡片", "Card edited"),
+    "edit_archive": ("编辑归档卡片", "Archived card edited"),
+    "status": ("状态变更", "Status changed"),
+    "done": ("完成", "Completed"),
+    "undo": ("撤回完成", "Reopened"),
+    "cancel": ("取消任务", "Canceled"),
+    "restore_cancel": ("恢复任务", "Restored"),
+    "relocate": ("泳道变更", "Lane changed"),
+    "move": ("列内调序", "Reordered"),
+    "delete": ("删除卡片", "Card deleted"),
+    "clear": ("清理已完成卡片", "Cleared completed"),
+    "sub_add": ("新增子任务", "Subtask added"),
+    "sub_done": ("子任务完成", "Subtask completed"),
+    "sub_undo": ("子任务恢复", "Subtask reopened"),
+    "sub_edit": ("编辑子任务", "Subtask edited"),
+    "sub_remove": ("删除子任务", "Subtask removed"),
+    "comment": ("添加评论", "Comment added"),
+}
+LEGACY_ACTION_CODES = {v[0]: k for k, v in ACTION_LABELS.items()}
 DDL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$")
+# 布局模式：只决定 widget 怎么摆卡片（泳道 = 五列托盘；晾衣架 = 晾衣绳 + 图钉挂便签），与卡片数据无关
+LAYOUTS = ("swimlane", "clothesline")
+DEFAULT_LAYOUT = "swimlane"
+LAYOUT_LABEL = {
+    "swimlane": ("泳道", "Swimlane"),
+    "clothesline": ("晾衣架", "Clothesline"),
+}
+
+
+# ---------- 语言（i18n） ----------
+
+_LANG_CACHE = None
+
+
+def _detect_system_lang():
+    try:
+        r = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True, timeout=3)
+        m = re.search(r'"([^"]+)"', r.stdout or "")
+        if m:
+            return "zh" if m.group(1).lower().startswith("zh") else "en"
+    except Exception:  # noqa: BLE001
+        pass
+    loc = (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").strip().lower()
+    if loc.startswith("zh"):
+        return "zh"
+    if loc:
+        return "en"
+    return "zh"
+
+
+def load_config():
+    if CONFIG_PATH.exists():
+        try:
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                return cfg
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"lang": "auto"}
+
+
+def save_config(cfg):
+    atomic_write(CONFIG_PATH, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+
+
+def get_lang():
+    global _LANG_CACHE
+    if _LANG_CACHE:
+        return _LANG_CACHE
+    env = os.environ.get("STICKIES_LANG", "").strip().lower()
+    if env in ("zh", "en"):
+        _LANG_CACHE = env
+        return env
+    v = str(load_config().get("lang", "auto")).strip().lower()
+    if v in ("zh", "en"):
+        _LANG_CACHE = v
+        return v
+    _LANG_CACHE = _detect_system_lang()
+    return _LANG_CACHE
+
+
+def tr(zh, en):
+    return zh if get_lang() == "zh" else en
+
+
+def prio_label(p):
+    pair = PRIO_LABEL.get(p)
+    if not pair:
+        return p or ""
+    return pair[0] if get_lang() == "zh" else pair[1]
+
+
+def status_label(s):
+    pair = STATUS_LABEL.get(s)
+    if not pair:
+        return s or ""
+    return pair[0] if get_lang() == "zh" else pair[1]
+
+
+def action_label(code, fallback=""):
+    pair = ACTION_LABELS.get(code)
+    if not pair:
+        return fallback or code or ""
+    return pair[0] if get_lang() == "zh" else pair[1]
+
+
+# ---------- 布局模式（只影响 widget 呈现，不涉及卡片数据） ----------
+
+_LAYOUT_CACHE = None
+
+
+def layout_label(v):
+    pair = LAYOUT_LABEL.get(v)
+    if not pair:
+        return v or ""
+    return pair[0] if get_lang() == "zh" else pair[1]
+
+
+def norm_layout(v):
+    """布局模式取值校验：不支持的值直接报错并列出可用选项，不静默回退。"""
+    v = str(v or "").strip().lower()
+    if v in LAYOUTS:
+        return v
+    raise SystemExit(tr(f"layout 只能是 swimlane（泳道）/ clothesline（晾衣架），收到：{v!r}",
+                        f"layout must be swimlane or clothesline; got: {v!r}"))
+
+
+def get_layout():
+    """当前布局模式：STICKIES_LAYOUT > config.json 的 layout > swimlane（未指定时的默认）。"""
+    global _LAYOUT_CACHE
+    if _LAYOUT_CACHE:
+        return _LAYOUT_CACHE
+    v = os.environ.get("STICKIES_LAYOUT", "").strip()
+    if not v:
+        v = str(load_config().get("layout", "")).strip()
+    _LAYOUT_CACHE = norm_layout(v) if v else DEFAULT_LAYOUT
+    return _LAYOUT_CACHE
+
+
+def get_author(explicit=None):
+    """评论作者 / 状态变更操作人：--author > STICKIES_AUTHOR > config.json 的 author > 系统登录名。"""
+    for v in (explicit, os.environ.get("STICKIES_AUTHOR"), load_config().get("author")):
+        v = str(v or "").strip()
+        if v:
+            return v
+    try:
+        name = getpass.getuser()
+    except Exception:  # noqa: BLE001
+        name = ""
+    return name or tr("我", "Me")
 
 
 # ---------- 时间 ----------
@@ -83,7 +251,17 @@ def norm_prio(v):
     v = str(v or "").strip().upper()
     if v in PRIORITIES:
         return v
-    raise SystemExit(f"优先级只能是 p0 / p1 / p2 / p3 / p4，收到：{v!r}")
+    raise SystemExit(tr(f"优先级只能是 p0 / p1 / p2 / p3 / p4，收到：{v!r}",
+                        f"Priority must be p0 / p1 / p2 / p3 / p4; got: {v!r}"))
+
+
+def norm_status(v, allow_terminal=False):
+    v = str(v or "").strip().lower()
+    allowed = ALL_STATUSES if allow_terminal else STATUSES
+    if v not in allowed:
+        names = " / ".join(allowed)
+        raise SystemExit(tr(f"状态只能是 {names}，收到：{v!r}", f"Status must be one of {names}; got: {v!r}"))
+    return v
 
 
 def norm_ddl(v):
@@ -93,7 +271,8 @@ def norm_ddl(v):
     if v == "" or v.lower() == "none":
         return None
     if not DDL_RE.match(v):
-        raise SystemExit(f"DDL 格式应为 YYYY-MM-DD 或 'YYYY-MM-DD HH:MM'，收到：{v!r}")
+        raise SystemExit(tr(f"DDL 格式应为 YYYY-MM-DD 或 'YYYY-MM-DD HH:MM'，收到：{v!r}",
+                            f"DDL must be YYYY-MM-DD or 'YYYY-MM-DD HH:MM'; got: {v!r}"))
     return v
 
 
@@ -112,11 +291,48 @@ def new_id(store, dt):
 
 
 def empty_store():
-    return {"version": 1, "next_seq": 1, "cards": []}
+    return {"version": 2, "next_seq": 1, "cards": []}
 
 
 def save_store(store):
+    store["version"] = 2
     atomic_write(CARDS_PATH, json.dumps(store, ensure_ascii=False, indent=2) + "\n")
+
+
+def normalize_card(c):
+    """旧数据兼容：补 status 等新字段；不臆造内容。"""
+    c.setdefault("description", "")
+    c.setdefault("ddl", None)
+    c.setdefault("subtasks", [])
+    c.setdefault("created_at", None)
+    c.setdefault("completed_at", None)
+    c.setdefault("canceled_at", None)
+    c.setdefault("cancel_reason", "")
+    c.setdefault("status_note", "")
+    c.setdefault("previous_status", None)
+    if c.get("completed_at"):
+        c["status"] = "done"
+    elif c.get("canceled_at"):
+        c["status"] = "canceled"
+    elif c.get("status") not in STATUSES:
+        c["status"] = "todo"
+    if not c.get("status_updated_at"):
+        c["status_updated_at"] = c.get("completed_at") or c.get("canceled_at") or c.get("created_at")
+    if not isinstance(c.get("timeline"), list):
+        c["timeline"] = []
+    for st in c.get("subtasks", []):
+        st.setdefault("description", "")
+        st.setdefault("done", False)
+        st.setdefault("completed_at", None)
+    return c
+
+
+def is_terminal(c):
+    return bool(c.get("completed_at") or c.get("canceled_at"))
+
+
+def terminal_at(c):
+    return c.get("completed_at") or c.get("canceled_at")
 
 
 def migrate_legacy(quiet=False):
@@ -145,7 +361,7 @@ def migrate_legacy(quiet=False):
                 ddl = f"{mtime.year}-{m.group(1)}-{m.group(2)}" + (f" {m.group(3)}" if m.group(3) else "")
                 tail = (m.group(4) or "").strip()
                 text = (text[: m.start()].strip() + (" " + tail if tail else "")).strip()
-            cards.append({
+            cards.append(normalize_card({
                 "id": f"c-{mtime.strftime('%Y%m%d')}-{next_seq:03d}",
                 "priority": prio,
                 "title": text,
@@ -154,12 +370,12 @@ def migrate_legacy(quiet=False):
                 "created_at": iso(mtime),
                 "completed_at": iso(mtime) if done else None,
                 "subtasks": [],
-            })
+            }))
             next_seq += 1
-    store = {"version": 1, "next_seq": next_seq, "cards": cards}
+    store = {"version": 2, "next_seq": next_seq, "cards": cards}
     save_store(store)
     for c in cards:
-        if c.get("completed_at"):
+        if is_terminal(c):
             archive_sync(c)
     # 旧 txt 移到 .trash 备份，避免与 cards.json 混淆
     backup = TRASH_DIR / f"legacy-txt-{dt.strftime('%Y%m%d-%H%M%S')}"
@@ -167,7 +383,8 @@ def migrate_legacy(quiet=False):
     for _, path in legacy:
         shutil.move(str(path), str(backup / path.name))
     if not quiet:
-        print(f"已迁移旧便签 {len(cards)} 条 → {CARDS_PATH}（旧 txt 备份在 {backup}）", file=sys.stderr)
+        print(tr(f"已迁移旧便签 {len(cards)} 条 → {CARDS_PATH}（旧 txt 备份在 {backup}）",
+                 f"Migrated {len(cards)} legacy notes → {CARDS_PATH} (old txt backed up to {backup})"), file=sys.stderr)
     return store
 
 
@@ -183,10 +400,11 @@ def load_store(quiet=False):
     try:
         store = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
-        raise SystemExit(f"cards.json 读取失败：{e}")
+        raise SystemExit(tr(f"cards.json 读取失败：{e}", f"Failed to read cards.json: {e}"))
     store.setdefault("version", 1)
     store.setdefault("next_seq", len(store.get("cards", [])) + 1)
     store.setdefault("cards", [])
+    store["cards"] = [normalize_card(c) for c in store["cards"]]
     return store
 
 
@@ -194,7 +412,25 @@ def find_card(store, cid):
     for c in store["cards"]:
         if c.get("id") == cid:
             return c
-    raise SystemExit(f"找不到卡片：{cid}")
+    raise SystemExit(tr(f"找不到卡片：{cid}", f"Card not found: {cid}"))
+
+
+def locate_card(store, cid):
+    """在板卡或归档条目中定位；返回 (card, 'board'|'archive')。"""
+    for c in store["cards"]:
+        if c.get("id") == cid:
+            return c, "board"
+    month, entry = archive_find(cid)
+    if entry is not None:
+        return entry, "archive"
+    raise SystemExit(tr(f"找不到卡片：{cid}（在板与归档都没有）", f"Card not found: {cid} (neither on board nor in archive)"))
+
+
+def persist_card(store, card, loc):
+    if loc == "archive":
+        archive_sync(card)
+    else:
+        save_store(store)
 
 
 def parse_sub_arg(s):
@@ -204,6 +440,39 @@ def parse_sub_arg(s):
             t, d = s.split(sep, 1)
             return {"title": t.strip(), "description": d.strip(), "done": False, "completed_at": None}
     return {"title": s.strip(), "description": "", "done": False, "completed_at": None}
+
+
+# ---------- 卡片时间线（评论 + 状态变更记录） ----------
+
+def card_timeline(card):
+    """卡片自己的时间线（按写入先后，旧 → 新）；容忍旧数据或手改数据。"""
+    tl = card.get("timeline")
+    return [e for e in tl if isinstance(e, dict)] if isinstance(tl, list) else []
+
+
+def preview(text, n=80):
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def append_comment(card, body, author=None):
+    """给卡片追加一条评论（只归属这张卡）；落盘与 history 由调用方负责。"""
+    body = str(body or "").strip()
+    if not body:
+        raise SystemExit(tr("评论内容不能为空", "Comment must not be empty"))
+    ev = {"type": "comment", "at": iso(now_dt()), "author": get_author(author), "body": body}
+    card.setdefault("timeline", []).append(ev)
+    return ev
+
+
+def log_status_change(card, old, new, at=None, note=""):
+    """状态成功变更后自动追加一条状态变更记录（操作人/时间/原状态 → 新状态）；状态没变则不记。"""
+    if not old or old == new:
+        return None
+    ev = {"type": "status", "at": at or iso(now_dt()), "author": get_author(),
+          "from": old, "to": new, "note": str(note or "").strip()}
+    card.setdefault("timeline", []).append(ev)
+    return ev
 
 
 # ---------- 归档（月度 markdown） ----------
@@ -217,7 +486,7 @@ def read_archive(path):
     entries = []
     for m in ARCHIVE_ENTRY_RE.finditer(path.read_text(encoding="utf-8")):
         try:
-            entries.append(json.loads(m.group(1)))
+            entries.append(normalize_card(json.loads(m.group(1))))
         except json.JSONDecodeError:
             continue
     return entries
@@ -225,27 +494,57 @@ def read_archive(path):
 
 def render_entry_md(card):
     lines = [f"### [{card['priority']}] {card['title']}", ""]
-    lines.append(f"- 状态：{'已完成' if card.get('completed_at') else '未完成'}")
-    lines.append(f"- 创建：{fmt_ts(card.get('created_at'))}")
     if card.get("completed_at"):
-        lines.append(f"- 完成：{fmt_ts(card['completed_at'])}")
+        st_lbl = status_label("done")
+    elif card.get("canceled_at"):
+        st_lbl = status_label("canceled")
+    else:
+        st_lbl = status_label(card.get("status") or "todo")
+    lines.append(tr(f"- 状态：{st_lbl}", f"- Status: {st_lbl}"))
+    lines.append(tr(f"- 创建：{fmt_ts(card.get('created_at'))}", f"- Created: {fmt_ts(card.get('created_at'))}"))
+    if card.get("completed_at"):
+        lines.append(tr(f"- 完成：{fmt_ts(card['completed_at'])}", f"- Completed: {fmt_ts(card['completed_at'])}"))
+    if card.get("canceled_at"):
+        lines.append(tr(f"- 取消：{fmt_ts(card['canceled_at'])}", f"- Canceled: {fmt_ts(card['canceled_at'])}"))
+        if card.get("cancel_reason"):
+            lines.append(tr(f"- 取消原因：{card['cancel_reason']}", f"- Cancel reason: {card['cancel_reason']}"))
     if card.get("ddl"):
-        lines.append(f"- DDL：{card['ddl']}")
+        lines.append(tr(f"- DDL：{card['ddl']}", f"- DDL: {card['ddl']}"))
     if card.get("description"):
-        lines.append(f"- 描述：{card['description'].replace(chr(10), ' ')}")
+        lines.append(tr(f"- 描述：{card['description'].replace(chr(10), ' ')}", f"- Description: {card['description'].replace(chr(10), ' ')}"))
     if card.get("subtasks"):
-        lines.append("- 子任务：")
+        lines.append(tr("- 子任务：", "- Subtasks:"))
         for st in card["subtasks"]:
             mark = "x" if st.get("done") else " "
             s = f"  - [{mark}] {st.get('title', '')}"
             if st.get("done") and st.get("completed_at"):
-                s += f" — 完成 {fmt_ts(st['completed_at'])}"
+                s += tr(f" — 完成 {fmt_ts(st['completed_at'])}", f" — done {fmt_ts(st['completed_at'])}")
             lines.append(s)
             if st.get("description"):
-                lines.append(f"    - 描述：{st['description'].replace(chr(10), ' ')}")
+                lines.append(tr(f"    - 描述：{st['description'].replace(chr(10), ' ')}",
+                                f"    - Description: {st['description'].replace(chr(10), ' ')}"))
+    comments = [e for e in card_timeline(card) if e.get("type") == "comment" and e.get("body")]
+    if comments:
+        lines.append(tr("- 评论：", "- Comments:"))
+        for e in comments:
+            lines.append(tr(f"    - {fmt_ts(e.get('at'))} {e.get('author', '')}：{str(e['body']).replace(chr(10), ' ')}",
+                            f"    - {fmt_ts(e.get('at'))} {e.get('author', '')}: {str(e['body']).replace(chr(10), ' ')}"))
     lines.append("")
     lines.append("<!-- stickies-card: " + json.dumps(card, ensure_ascii=False) + " -->")
     return "\n".join(lines)
+
+
+def archive_summary(entries):
+    done = [e for e in entries if e.get("completed_at")]
+    canceled = [e for e in entries if e.get("canceled_at") and not e.get("completed_at")]
+    counts = {p: sum(1 for e in done if e.get("priority") == p) for p in PRIORITIES}
+    cycles = []
+    for e in done:
+        a, b = parse_iso(e.get("created_at")), parse_iso(e.get("completed_at"))
+        if a and b:
+            cycles.append(max(0.0, (b - a).total_seconds()))
+    avg = sum(cycles) / len(cycles) if cycles else None
+    return done, canceled, counts, avg
 
 
 def write_archive(month, entries):
@@ -254,11 +553,20 @@ def write_archive(month, entries):
         if path.exists():
             path.unlink()
         return
-    entries = sorted(entries, key=lambda c: (c.get("completed_at") or "", c.get("priority", "P2")))
+    entries = sorted(entries, key=lambda c: (terminal_at(c) or "", c.get("priority", "P2")))
+    done, canceled, counts, avg = archive_summary(entries)
+    prio_s = " · ".join(f"{p} {counts[p]}" for p in PRIORITIES)
+    summary = tr(f"> 汇总：完成 {len(done)} 项（{prio_s}）· 取消 {len(canceled)} 项",
+                 f"> Summary: {len(done)} done ({prio_s}) · {len(canceled)} canceled")
+    if avg is not None:
+        summary += tr(f" · 平均周期 {avg / 86400:.1f} 天", f" · avg cycle {avg / 86400:.1f} d")
     head = (
-        f"# {month} 任务归档\n\n"
-        "> 按完成月归档：跨月卡片记在完成月，创建时间见条目。\n"
-        "> 由 stickies CLI 维护（人可读部分之外，以条末内嵌 JSON 为准），请勿手改。\n\n"
+        f"# {month} " + tr("任务归档", "Task Archive") + "\n\n"
+        + summary + "\n"
+        + tr("> 按完成月归档：跨月卡片记在完成月，创建时间见条目。\n",
+             "> Archived by completion month: cross-month cards go to completion month; creation time is in the entry.\n")
+        + tr("> 由 stickies CLI 维护（人可读部分之外，以条末内嵌 JSON 为准），请勿手改。\n\n",
+             "> Maintained by stickies CLI (embedded JSON at entry end is authoritative); do not edit by hand.\n\n")
     )
     body = "\n\n".join(render_entry_md(c) for c in entries)
     atomic_write(path, head + body + "\n")
@@ -275,24 +583,25 @@ def archive_remove(card_id):
 
 
 def archive_sync(card):
-    """把卡片当前状态同步进归档：先全月份移除旧条目，再按完成月写入。"""
+    """把卡片当前状态同步进归档：先全月份移除旧条目，再按结束月写入。"""
     archive_remove(card["id"])
-    if not card.get("completed_at"):
+    t = terminal_at(card)
+    if not t:
         return
-    month = card["completed_at"][:7]
+    month = t[:7]
     entries = read_archive(ARCHIVE_DIR / f"{month}.md")
     entries.append(copy.deepcopy(card))
     write_archive(month, entries)
 
 
 def archive_entries_all():
-    """返回 [(month, entry)]，按完成时间排序。"""
+    """返回 [(month, entry)]，按结束时间排序。"""
     out = []
     if ARCHIVE_DIR.exists():
         for path in sorted(ARCHIVE_DIR.glob("*.md")):
             for e in read_archive(path):
                 out.append((path.stem, e))
-    out.sort(key=lambda t: t[1].get("completed_at") or "")
+    out.sort(key=lambda t: terminal_at(t[1]) or "")
     return out
 
 
@@ -312,18 +621,23 @@ def strip_event_comment(line):
     return re.sub(r"\s*<!-- stickies-event: .*? -->\s*$", "", line)
 
 
-def journal_add(action, card=None, detail="", when=None, extra=None):
+def journal_add(code, card=None, detail="", when=None, extra=None):
     dt = when or now_dt()
     path = HISTORY_DIR / f"{dt.strftime('%Y-%m')}.md"
     day = dt.strftime("%Y-%m-%d")
-    text = path.read_text(encoding="utf-8") if path.exists() else (
-        f"# {dt.strftime('%Y-%m')} 任务变更记录\n\n"
-        "> 按天记录卡片变更（创建 / 泳道移动 / 列内调序 / 编辑 / 完成 / 撤回 / 子任务 / 删除），本地归档保留。\n"
-        "> 由 stickies CLI 自动追加，请勿手改。\n\n"
-    )
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+    else:
+        text = (
+            f"# {dt.strftime('%Y-%m')} " + tr("任务变更记录", "Task Change Log") + "\n\n"
+            + tr("> 按天记录卡片变更（创建 / 状态 / 泳道移动 / 列内调序 / 编辑 / 完成 / 取消 / 撤回 / 子任务 / 删除），本地归档保留。\n",
+                 "> Daily log of card changes (create / status / lane move / reorder / edit / complete / cancel / undo / subtask / delete); kept locally.\n")
+            + tr("> 由 stickies CLI 自动追加，请勿手改。\n\n", "> Appended by stickies CLI; do not edit by hand.\n\n")
+        )
     heading = f"## {day}"
     if heading not in text:
         text = text.rstrip() + f"\n\n{heading}\n\n"
+    action = action_label(code)
     title = (card or {}).get("title", "")
     prio = (card or {}).get("priority", "")
     cid = (card or {}).get("id", "")
@@ -337,12 +651,46 @@ def journal_add(action, card=None, detail="", when=None, extra=None):
     line = "- " + " · ".join(parts)
     if detail:
         line += " — " + detail.replace("\n", " ")
-    event = {"ts": iso(dt), "action": action, "card_id": cid or None,
-             "title": title, "priority": prio or None}
+    event = {"ts": iso(dt), "action": action, "action_code": code, "card_id": cid or None,
+             "title": title, "priority": prio or None, "detail": detail}
     if extra:
         event.update(extra)
     line += " <!-- stickies-event: " + json.dumps(event, ensure_ascii=False) + " -->"
     atomic_write(path, text.rstrip() + "\n" + line + "\n")
+
+
+def render_history_line(line):
+    m = HISTORY_EVENT_RE.search(line)
+    if not m:
+        return strip_event_comment(line)
+    try:
+        ev = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return strip_event_comment(line)
+    code = ev.get("action_code") or LEGACY_ACTION_CODES.get(ev.get("action"), "")
+    action = action_label(code, ev.get("action") or "")
+    ts = parse_iso(ev.get("ts"))
+    hms = ts.strftime("%H:%M:%S") if ts else ""
+    parts = []
+    if hms:
+        parts.append(hms)
+    if action:
+        parts.append(action)
+    if ev.get("priority"):
+        parts.append(f"[{ev['priority']}]")
+    if ev.get("title"):
+        parts.append(ev["title"])
+    if ev.get("card_id"):
+        parts.append(f"({ev['card_id']})")
+    out = "- " + " · ".join(parts)
+    detail = ev.get("detail")
+    if detail is None:
+        stripped = strip_event_comment(line)
+        idx = stripped.find(" — ")
+        detail = stripped[idx + 3:] if idx >= 0 else ""
+    if detail:
+        out += " — " + str(detail).replace("\n", " ")
+    return out
 
 
 def cmd_history(args):
@@ -350,37 +698,51 @@ def cmd_history(args):
     if re.match(r"^\d{4}-\d{2}$", target):
         path = HISTORY_DIR / f"{target}.md"
         if not path.exists():
-            print(f"（{target} 无变更记录）")
+            print(tr(f"（{target} 无变更记录）", f"(No change log for {target})"))
             return
-        print("\n".join(strip_event_comment(l) for l in path.read_text(encoding="utf-8").splitlines()))
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("- "):
+                print(render_history_line(line))
+            else:
+                print(line)
         return
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", target):
-        raise SystemExit("history 参数应为 YYYY-MM-DD 或 YYYY-MM")
+        raise SystemExit(tr("history 参数应为 YYYY-MM-DD 或 YYYY-MM", "history target must be YYYY-MM-DD or YYYY-MM"))
     path = HISTORY_DIR / f"{target[:7]}.md"
     if not path.exists():
-        print(f"（{target} 无变更记录）")
+        print(tr(f"（{target} 无变更记录）", f"(No change log for {target})"))
         return
     text = path.read_text(encoding="utf-8")
     m = re.search(rf"^## {re.escape(target)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
     if not m or not m.group(1).strip():
-        print(f"（{target} 无变更记录）")
+        print(tr(f"（{target} 无变更记录）", f"(No change log for {target})"))
         return
     print(f"## {target}")
-    print("\n".join(strip_event_comment(l) for l in m.group(1).strip().splitlines()))
+    for line in m.group(1).strip().splitlines():
+        print(render_history_line(line))
 
 
 # ---------- 展示 ----------
 
 def card_line(c, with_id=True):
-    done = bool(c.get("completed_at"))
-    mark = "☑" if done else "☐"
-    parts = [f"{mark} {c['title']}"]
+    if c.get("completed_at"):
+        mark = "☑"
+    elif c.get("canceled_at"):
+        mark = "✕"
+    else:
+        mark = "☐"
+    title = f"[{status_label(c.get('status') or 'todo')}] {c['title']}" if not is_terminal(c) else c["title"]
+    parts = [f"{mark} {title}"]
+    if c.get("status_note") and c.get("status") in ("paused", "blocked"):
+        parts.append(c["status_note"])
     if c.get("ddl"):
         parts.append(f"DDL {c['ddl']}")
-    if done:
-        parts.append(f"完成 {fmt_ts(c['completed_at'])}")
+    if c.get("completed_at"):
+        parts.append(tr(f"完成 {fmt_ts(c['completed_at'])}", f"done {fmt_ts(c['completed_at'])}"))
+    elif c.get("canceled_at"):
+        parts.append(tr(f"取消 {fmt_ts(c['canceled_at'])}", f"canceled {fmt_ts(c['canceled_at'])}"))
     else:
-        parts.append(f"建 {fmt_ts(c.get('created_at'))}")
+        parts.append(tr(f"建 {fmt_ts(c.get('created_at'))}", f"created {fmt_ts(c.get('created_at'))}"))
     if with_id:
         parts.append(f"[{c['id']}]")
     return " · ".join(parts)
@@ -390,49 +752,61 @@ def cmd_list(args):
     store = load_store()
     for p in PRIORITIES:
         cards = [c for c in store["cards"] if c.get("priority") == p]
-        print(f"{PRIO_LABEL[p]}  ({len(cards)})")
+        print(f"{prio_label(p)}  ({len(cards)})")
         if not cards:
-            print("  （空）")
+            print(tr("  （空）", "  (empty)"))
         for c in cards:
             print("  " + card_line(c))
             if c.get("description"):
-                print(f"      描述：{c['description']}")
+                print(tr(f"      描述：{c['description']}", f"      Description: {c['description']}"))
             for i, st in enumerate(c.get("subtasks", []), 1):
                 sm = "☑" if st.get("done") else "☐"
                 line = f"      ↳ {i}. {sm} {st.get('title', '')}"
                 if st.get("done") and st.get("completed_at"):
-                    line += f" · 完成 {fmt_ts(st['completed_at'])}"
+                    line += tr(f" · 完成 {fmt_ts(st['completed_at'])}", f" · done {fmt_ts(st['completed_at'])}")
                 print(line)
                 if st.get("description"):
-                    print(f"            描述：{st['description']}")
+                    print(tr(f"            描述：{st['description']}", f"            Description: {st['description']}"))
 
 
 def cmd_show(args):
     store = load_store()
-    print(json.dumps(find_card(store, args.id), ensure_ascii=False, indent=2))
+    card, loc = locate_card(store, args.id)
+    print(json.dumps(card, ensure_ascii=False, indent=2))
 
 
 def cmd_add(args):
     store = load_store()
     dt = now_dt()
     priority = norm_prio(args.priority)
+    status = norm_status(args.status) if args.status else "todo"
     subs = [parse_sub_arg(s) for s in (args.sub or []) if s.strip()]
-    card = {
+    card = normalize_card({
         "id": new_id(store, dt),
         "priority": priority,
+        "status": status,
+        "status_note": (args.status_note or "").strip() if status in ("paused", "blocked") else "",
+        "status_updated_at": iso(dt),
         "title": args.title.strip(),
         "description": (args.desc or "").strip(),
         "ddl": norm_ddl(args.ddl),
         "created_at": iso(dt),
         "completed_at": None,
+        "canceled_at": None,
+        "cancel_reason": "",
+        "previous_status": None,
         "subtasks": subs,
-    }
+    })
     if not card["title"]:
-        raise SystemExit("标题不能为空")
+        raise SystemExit(tr("标题不能为空", "Title must not be empty"))
     insert_card(store, card, bottom=args.bottom)
     save_store(store)
-    journal_add("创建卡片", card, detail=f"优先级 {priority}" + (f"；DDL {card['ddl']}" if card["ddl"] else ""))
-    print(f"已记卡：{card['id']} [{priority}] {card['title']}")
+    detail = tr(f"优先级 {priority} · 状态 {status_label(status)}", f"priority {priority} · status {status_label(status)}")
+    if card["ddl"]:
+        detail += tr(f"；DDL {card['ddl']}", f"; DDL {card['ddl']}")
+    journal_add("create", card, detail=detail)
+    print(tr(f"已记卡：{card['id']} [{priority}] {card['title']}（{status_label(status)}）",
+             f"Added: {card['id']} [{priority}] {card['title']} ({status_label(status)})"))
 
 
 def cmd_add_json(args):
@@ -441,8 +815,9 @@ def cmd_add_json(args):
     try:
         payload = json.loads(sys.stdin.read())
     except json.JSONDecodeError as e:
-        raise SystemExit(f"add-json 输入不是合法 JSON：{e}")
+        raise SystemExit(tr(f"add-json 输入不是合法 JSON：{e}", f"add-json input is not valid JSON: {e}"))
     priority = norm_prio(payload.get("priority"))
+    status = norm_status(payload.get("status") or "todo")
     subs = []
     for st in payload.get("subtasks") or []:
         if isinstance(st, str):
@@ -452,22 +827,32 @@ def cmd_add_json(args):
             continue
         subs.append({"title": t, "description": (st.get("description") or "").strip(),
                      "done": False, "completed_at": None})
-    card = {
+    card = normalize_card({
         "id": new_id(store, dt),
         "priority": priority,
+        "status": status,
+        "status_note": (payload.get("status_note") or "").strip() if status in ("paused", "blocked") else "",
+        "status_updated_at": iso(dt),
         "title": (payload.get("title") or "").strip(),
         "description": (payload.get("description") or "").strip(),
         "ddl": norm_ddl(payload.get("ddl") or None),
         "created_at": iso(dt),
         "completed_at": None,
+        "canceled_at": None,
+        "cancel_reason": "",
+        "previous_status": None,
         "subtasks": subs,
-    }
+    })
     if not card["title"]:
-        raise SystemExit("标题不能为空")
+        raise SystemExit(tr("标题不能为空", "Title must not be empty"))
     insert_card(store, card, bottom=bool(payload.get("bottom")))
     save_store(store)
-    journal_add("创建卡片", card, detail=f"优先级 {priority}" + (f"；DDL {card['ddl']}" if card["ddl"] else ""))
-    print(f"已记卡：{card['id']} [{priority}] {card['title']}")
+    detail = tr(f"优先级 {priority} · 状态 {status_label(status)}", f"priority {priority} · status {status_label(status)}")
+    if card["ddl"]:
+        detail += tr(f"；DDL {card['ddl']}", f"; DDL {card['ddl']}")
+    journal_add("create", card, detail=detail)
+    print(tr(f"已记卡：{card['id']} [{priority}] {card['title']}（{status_label(status)}）",
+             f"Added: {card['id']} [{priority}] {card['title']} ({status_label(status)})"))
 
 
 def insert_card(store, card, bottom=False):
@@ -490,37 +875,85 @@ def insert_card(store, card, bottom=False):
 
 def complete_card(store, c, when=None):
     """完成 = 写完成时间 + 写归档 + 从在板卡移除（完成即不在屏幕展示）。"""
+    old_status = c.get("status")
+    if c.get("status") in STATUSES:
+        c["previous_status"] = c.get("status")
+    c["status"] = "done"
     c["completed_at"] = iso(when or now_dt())
+    c["status_updated_at"] = c["completed_at"]
+    c["canceled_at"] = None
+    c["cancel_reason"] = ""
+    log_status_change(c, old_status, "done", at=c["completed_at"])
     archive_sync(c)
     if c in store["cards"]:
         store["cards"].remove(c)
     save_store(store)
-    journal_add("完成", c, detail=f"归档 archive/{c['completed_at'][:7]}.md，卡片下板",
+    month = c["completed_at"][:7]
+    journal_add("done", c, detail=tr(f"归档 archive/{month}.md，卡片下板", f"archived to archive/{month}.md, card off board"),
                 when=parse_iso(c["completed_at"]))
     return c["completed_at"]
 
 
+def cancel_card(store, card, reason="", when=None):
+    """取消 = 写取消时间 + 归档（标记已取消，不计完成）+ 下板。"""
+    old_status = card.get("status")
+    if card.get("status") in STATUSES:
+        card["previous_status"] = card.get("status")
+    now = when or now_dt()
+    card["status"] = "canceled"
+    card["canceled_at"] = iso(now)
+    card["status_updated_at"] = card["canceled_at"]
+    card["cancel_reason"] = (reason or "").strip()
+    card["completed_at"] = None
+    log_status_change(card, old_status, "canceled", at=card["canceled_at"], note=card["cancel_reason"])
+    archive_sync(card)
+    if card in store["cards"]:
+        store["cards"].remove(card)
+    save_store(store)
+    month = card["canceled_at"][:7]
+    detail = tr(f"归档 archive/{month}.md，卡片下板", f"archived to archive/{month}.md, card off board")
+    if card["cancel_reason"]:
+        detail += tr(f"；原因：{card['cancel_reason']}", f"; reason: {card['cancel_reason']}")
+    journal_add("cancel", card, detail=detail, when=now)
+    return card["canceled_at"]
+
+
+def restore_fields(card):
+    old_status = card.get("status")
+    prev = card.get("previous_status")
+    card["completed_at"] = None
+    card["canceled_at"] = None
+    card["cancel_reason"] = ""
+    card["previous_status"] = None
+    card["status"] = prev if prev in STATUSES else "todo"
+    card["status_updated_at"] = iso(now_dt())
+    log_status_change(card, old_status, card["status"], at=card["status_updated_at"])
+
+
 def restore_card(store, cid):
-    """撤销完成：把卡从归档撤回并放回在板列顶。"""
+    """撤销完成/取消：把卡从归档撤回并放回在板列顶。返回 (card, was_canceled)。"""
     for c in store["cards"]:
         if c.get("id") == cid:
-            if not c.get("completed_at"):
-                raise SystemExit(f"卡片未完成，无需撤销：{cid}")
-            c["completed_at"] = None
+            if not is_terminal(c):
+                raise SystemExit(tr(f"卡片未完成，无需撤销：{cid}", f"Card is not finished; nothing to undo: {cid}"))
+            was_canceled = bool(c.get("canceled_at"))
+            restore_fields(c)
             archive_sync(c)
             save_store(store)
-            journal_add("撤回完成", c, detail="重新上板")
-            return c
+            journal_add("restore_cancel" if was_canceled else "undo", c, detail=tr("重新上板", "back on board"))
+            return c, was_canceled
     month, entry = archive_find(cid)
     if not entry:
-        raise SystemExit(f"找不到卡片：{cid}（在板与归档都没有）")
+        raise SystemExit(tr(f"找不到卡片：{cid}（在板与归档都没有）", f"Card not found: {cid} (neither on board nor in archive)"))
+    was_canceled = bool(entry.get("canceled_at")) or entry.get("status") == "canceled"
     card = copy.deepcopy(entry)
-    card["completed_at"] = None
+    restore_fields(card)
     archive_sync(card)  # 从归档移除
     insert_card(store, card)
     save_store(store)
-    journal_add("撤回完成", card, detail=f"重新上板 [{card['priority']}] 列顶")
-    return card
+    journal_add("restore_cancel" if was_canceled else "undo", card,
+                detail=tr(f"重新上板 [{card['priority']}] 列顶", f"back on board, top of [{card['priority']}]"))
+    return card, was_canceled
 
 
 def cmd_done(args):
@@ -530,64 +963,151 @@ def cmd_done(args):
     except SystemExit:
         month, entry = archive_find(args.id)
         if entry:
-            print(f"已在归档：{args.id} {entry.get('title', '')}（完成于 {fmt_ts(entry.get('completed_at'))}，见 archive/{month}.md）")
+            st = "canceled" if entry.get("canceled_at") else "done"
+            print(tr(f"已在归档：{args.id} {entry.get('title', '')}（{status_label(st)}，见 archive/{month}.md）",
+                     f"Already archived: {args.id} {entry.get('title', '')} ({status_label(st)}, see archive/{month}.md)"))
             return
         raise
     done_at = complete_card(store, c)
-    print(f"已完成：{c['id']} {c['title']}（完成时间 {fmt_ts(done_at)}，归档到 archive/{c['completed_at'][:7]}.md，卡片已下板）")
+    print(tr(f"已完成：{c['id']} {c['title']}（完成时间 {fmt_ts(done_at)}，归档到 archive/{c['completed_at'][:7]}.md，卡片已下板）",
+             f"Completed: {c['id']} {c['title']} (at {fmt_ts(done_at)}, archived to archive/{c['completed_at'][:7]}.md, card off board)"))
+
+
+def cmd_cancel(args):
+    store = load_store()
+    c, loc = locate_card(store, args.id)
+    if loc != "board" or is_terminal(c):
+        raise SystemExit(tr(f"卡片已归档，无需再取消：{args.id}", f"Card is already archived; cannot cancel: {args.id}"))
+    at = cancel_card(store, c, reason=args.reason or "")
+    print(tr(f"已取消：{c['id']} {c['title']}（取消时间 {fmt_ts(at)}，归档到 archive/{c['canceled_at'][:7]}.md，卡片已下板）",
+             f"Canceled: {c['id']} {c['title']} (at {fmt_ts(at)}, archived to archive/{c['canceled_at'][:7]}.md, card off board)"))
 
 
 def cmd_undo(args):
     store = load_store()
-    c = restore_card(store, args.id)
-    print(f"已撤回：{c['id']} {c['title']}（归档条目已移除，重新上板 [{c.get('priority')} 列顶]）")
+    c, was_canceled = restore_card(store, args.id)
+    if was_canceled:
+        print(tr(f"已恢复：{c['id']} {c['title']}（归档条目已移除，重新上板 [{c.get('priority')}] 列顶）",
+                 f"Restored: {c['id']} {c['title']} (archive entry removed, back on board, top of [{c.get('priority')}])"))
+    else:
+        print(tr(f"已撤回：{c['id']} {c['title']}（归档条目已移除，重新上板 [{c.get('priority')}] 列顶）",
+                 f"Reopened: {c['id']} {c['title']} (archive entry removed, back on board, top of [{c.get('priority')}])"))
 
 
 def cmd_toggle(args):
     store = load_store()
     on_board = next((c for c in store["cards"] if c.get("id") == args.id), None)
     if on_board:
-        if on_board.get("completed_at"):
-            c = restore_card(store, args.id)
-            print(f"已撤回：{c['title']}（归档条目已移除，重新上板）")
+        if is_terminal(on_board):
+            c, was_canceled = restore_card(store, args.id)
+            print(tr(f"已{'恢复' if was_canceled else '撤回'}：{c['title']}（归档条目已移除，重新上板）",
+                     f"{'Restored' if was_canceled else 'Reopened'}: {c['title']} (archive entry removed, back on board)"))
             return
         done_at = complete_card(store, on_board)
-        print(f"已完成：{on_board['title']}（完成时间 {fmt_ts(done_at)}，已归档并下板）")
+        print(tr(f"已完成：{on_board['title']}（完成时间 {fmt_ts(done_at)}，已归档并下板）",
+                 f"Completed: {on_board['title']} (at {fmt_ts(done_at)}, archived and off board)"))
         return
-    c = restore_card(store, args.id)
-    print(f"已撤回：{c['title']}（归档条目已移除，重新上板）")
+    c, was_canceled = restore_card(store, args.id)
+    print(tr(f"已{'恢复' if was_canceled else '撤回'}：{c['title']}（归档条目已移除，重新上板）",
+             f"{'Restored' if was_canceled else 'Reopened'}: {c['title']} (archive entry removed, back on board)"))
+
+
+def cmd_status(args):
+    store = load_store()
+    c, loc = locate_card(store, args.id)
+    if loc == "archive" or is_terminal(c):
+        raise SystemExit(tr(f"已归档卡片不能改状态，请先 undo：{args.id}", f"Archived card status cannot be changed; run undo first: {args.id}"))
+    new = norm_status(args.status)
+    old = c.get("status") or "todo"
+    old_note = c.get("status_note") or ""
+    note = args.note.strip() if args.note is not None else None
+    if old == new and (new not in ("paused", "blocked") or note is None or note == old_note):
+        print(tr(f"状态未变化：{status_label(old)}", f"Status unchanged: {status_label(old)}"))
+        return
+    c["status"] = new
+    c["status_updated_at"] = iso(now_dt())
+    if new in ("paused", "blocked"):
+        if note is not None:
+            c["status_note"] = note
+    else:
+        c["status_note"] = ""
+    log_status_change(c, old, new, at=c["status_updated_at"], note=c.get("status_note"))
+    save_store(store)
+    detail = tr(f"{status_label(old)} → {status_label(new)}", f"{status_label(old)} → {status_label(new)}")
+    if c.get("status_note"):
+        detail += tr(f"；{c['status_note']}", f"; {c['status_note']}")
+    journal_add("status", c, detail=detail)
+    print(tr(f"状态已更新：{c['id']} {status_label(new)}", f"Status updated: {c['id']} {status_label(new)}"))
 
 
 def cmd_sub_add(args):
     store = load_store()
-    c = find_card(store, args.id)
+    c, loc = locate_card(store, args.id)
     sub = parse_sub_arg(args.title)
     if args.desc:
         sub["description"] = args.desc.strip()
     c.setdefault("subtasks", []).append(sub)
-    if c.get("completed_at"):
-        archive_sync(c)
-    save_store(store)
-    journal_add("新增子任务", c, detail=f"#{len(c['subtasks'])} {sub['title']}")
-    print(f"已加子任务 #{len(c['subtasks'])}：{sub['title']}")
+    persist_card(store, c, loc)
+    journal_add("sub_add", c, detail=f"#{len(c['subtasks'])} {sub['title']}")
+    print(tr(f"已加子任务 #{len(c['subtasks'])}：{sub['title']}", f"Subtask #{len(c['subtasks'])} added: {sub['title']}"))
 
 
 def cmd_sub_toggle(args):
     store = load_store()
-    c = find_card(store, args.id)
+    c, loc = locate_card(store, args.id)
     subs = c.get("subtasks", [])
     n = args.index
     if n < 1 or n > len(subs):
-        raise SystemExit(f"子任务序号越界：{n}（共 {len(subs)} 条）")
+        raise SystemExit(tr(f"子任务序号越界：{n}（共 {len(subs)} 条）", f"Subtask index out of range: {n} (total {len(subs)})"))
     st = subs[n - 1]
     st["done"] = not bool(st.get("done"))
     st["completed_at"] = iso(now_dt()) if st["done"] else None
-    if c.get("completed_at"):
-        archive_sync(c)
-    save_store(store)
-    journal_add("子任务完成" if st["done"] else "子任务恢复", c,
-                detail=f"#{n} {st.get('title', '')}")
-    print(f"子任务 #{n} {'已完成' if st['done'] else '已恢复未完成'}：{st.get('title', '')}")
+    persist_card(store, c, loc)
+    journal_add("sub_done" if st["done"] else "sub_undo", c, detail=f"#{n} {st.get('title', '')}")
+    print(tr(f"子任务 #{n} {'已完成' if st['done'] else '已恢复未完成'}：{st.get('title', '')}",
+             f"Subtask #{n} {'completed' if st['done'] else 'reopened'}: {st.get('title', '')}"))
+
+
+def cmd_sub_edit(args):
+    store = load_store()
+    c, loc = locate_card(store, args.id)
+    subs = c.get("subtasks", [])
+    n = args.index
+    if n < 1 or n > len(subs):
+        raise SystemExit(tr(f"子任务序号越界：{n}（共 {len(subs)} 条）", f"Subtask index out of range: {n} (total {len(subs)})"))
+    st = subs[n - 1]
+    changed = []
+    if args.title is not None:
+        t = args.title.strip()
+        if not t:
+            raise SystemExit(tr("子任务标题不能为空", "Subtask title must not be empty"))
+        if t != st.get("title"):
+            st["title"] = t
+            changed.append(tr("标题", "title"))
+    if args.desc is not None:
+        d = args.desc.strip()
+        if d != (st.get("description") or ""):
+            st["description"] = d
+            changed.append(tr("描述", "description"))
+    if not changed:
+        print(tr("无变化", "No changes"))
+        return
+    persist_card(store, c, loc)
+    journal_add("sub_edit", c, detail=f"#{n} " + tr("、".join(changed), ", ".join(changed)))
+    print(tr(f"已更新子任务 #{n}：{st.get('title', '')}", f"Subtask #{n} updated: {st.get('title', '')}"))
+
+
+def cmd_sub_remove(args):
+    store = load_store()
+    c, loc = locate_card(store, args.id)
+    subs = c.get("subtasks", [])
+    n = args.index
+    if n < 1 or n > len(subs):
+        raise SystemExit(tr(f"子任务序号越界：{n}（共 {len(subs)} 条）", f"Subtask index out of range: {n} (total {len(subs)})"))
+    removed = subs.pop(n - 1)
+    persist_card(store, c, loc)
+    journal_add("sub_remove", c, detail=f"#{n} {removed.get('title', '')}")
+    print(tr(f"已删除子任务 #{n}：{removed.get('title', '')}", f"Subtask #{n} removed: {removed.get('title', '')}"))
 
 
 def move_to_priority(store, card, new_prio):
@@ -609,39 +1129,201 @@ def cmd_relocate(args):
     new_prio = norm_prio(args.priority)
     old = c.get("priority")
     if old == new_prio:
-        print(f"已在 {new_prio} 列：{c['title']}")
+        print(tr(f"已在 {new_prio} 列：{c['title']}", f"Already in {new_prio}: {c['title']}"))
         return
     move_to_priority(store, c, new_prio)
     save_store(store)
-    journal_add("泳道变更", c, detail=f"{old} → {new_prio}", extra={"from": old, "to": new_prio})
-    print(f"已移动泳道：{c['title']} [{old}] → [{new_prio}]（列顶）")
+    journal_add("relocate", c, detail=f"{old} → {new_prio}", extra={"from": old, "to": new_prio})
+    print(tr(f"已移动泳道：{c['title']} [{old}] → [{new_prio}]（列顶）",
+             f"Lane moved: {c['title']} [{old}] → [{new_prio}] (top)"))
 
 
 def cmd_edit(args):
     store = load_store()
-    c = find_card(store, args.id)
+    c, loc = locate_card(store, args.id)
     changes = []
     if args.title is not None:
-        c["title"] = args.title.strip()
-        changes.append("标题")
+        t = args.title.strip()
+        if not t:
+            raise SystemExit(tr("标题不能为空", "Title must not be empty"))
+        if t != c.get("title"):
+            c["title"] = t
+            changes.append(tr("标题", "Title"))
     if args.desc is not None:
-        c["description"] = args.desc.strip()
-        changes.append("描述")
+        if args.desc.strip() != (c.get("description") or ""):
+            c["description"] = args.desc.strip()
+            changes.append(tr("描述", "Description"))
     if args.ddl is not None:
-        c["ddl"] = norm_ddl(args.ddl)
-        changes.append(f"DDL={c['ddl'] or '无'}")
+        nd = norm_ddl(args.ddl)
+        if nd != c.get("ddl"):
+            c["ddl"] = nd
+            changes.append(tr(f"DDL={nd or '无'}", f"DDL={nd or 'none'}"))
     if args.priority is not None:
         new_prio = norm_prio(args.priority)
         old_prio = c.get("priority")
         if new_prio != old_prio:
-            move_to_priority(store, c, new_prio)
-            changes.append(f"泳道 {old_prio}→{new_prio}")
-    if c.get("completed_at"):
-        archive_sync(c)
-    save_store(store)
-    if changes:
-        journal_add("编辑卡片", c, detail="；".join(changes))
-    print(f"已更新：{c['id']}" + ("" if changes else "（无变化）"))
+            if loc == "board":
+                move_to_priority(store, c, new_prio)
+            else:
+                c["priority"] = new_prio
+            changes.append(f"泳道 {old_prio}→{new_prio}" if get_lang() == "zh" else f"Lane {old_prio}→{new_prio}")
+    status_from = None
+    if args.status is not None:
+        if loc == "archive" or is_terminal(c):
+            raise SystemExit(tr(f"已归档卡片不能改状态，请先 undo：{args.id}", f"Archived card status cannot be changed; run undo first: {args.id}"))
+        ns = norm_status(args.status)
+        if ns != c.get("status"):
+            status_from = c.get("status")
+            c["status"] = ns
+            c["status_updated_at"] = iso(now_dt())
+            if ns not in ("paused", "blocked"):
+                c["status_note"] = ""
+            changes.append(tr(f"状态 {status_label(status_from)} → {status_label(ns)}", f"Status {status_label(status_from)} → {status_label(ns)}"))
+    if args.status_note is not None and c.get("status") in ("paused", "blocked"):
+        note = args.status_note.strip()
+        if note != (c.get("status_note") or ""):
+            c["status_note"] = note
+            changes.append(tr("状态备注", "Status note"))
+    if status_from is not None:
+        log_status_change(c, status_from, c["status"], at=c["status_updated_at"], note=c.get("status_note"))
+    if loc == "archive":
+        if changes:
+            archive_sync(c)
+            journal_add("edit_archive", c, detail=tr("；".join(changes), "; ".join(changes)))
+    else:
+        save_store(store)
+        if is_terminal(c):
+            archive_sync(c)
+        if changes:
+            journal_add("edit", c, detail=tr("；".join(changes), "; ".join(changes)))
+    print(tr(f"已更新：{c['id']}" + ("" if changes else "（无变化）"),
+             f"Updated: {c['id']}" + ("" if changes else " (no changes)")))
+
+
+def cmd_patch(args):
+    """widget 弹窗批量保存：stdin JSON 补丁；一次写入、一条编辑事件。可选 finalize=done|cancel。"""
+    store = load_store()
+    card, loc = locate_card(store, args.id)
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError as e:
+        raise SystemExit(tr(f"patch 输入不是合法 JSON：{e}", f"patch input is not valid JSON: {e}"))
+    if not isinstance(payload, dict):
+        raise SystemExit(tr("patch 输入必须是 JSON 对象", "patch input must be a JSON object"))
+    finalize = payload.get("finalize")
+    if finalize in ("", None):
+        finalize = None
+    if finalize not in (None, "done", "cancel"):
+        raise SystemExit(tr("finalize 只能是 done / cancel", "finalize must be done or cancel"))
+    if finalize and (loc == "archive" or is_terminal(card)):
+        raise SystemExit(tr("已归档卡片不能直接完成/取消，请先 undo", "Archived card cannot be finalized; run undo first"))
+
+    before = copy.deepcopy(card)
+
+    if "title" in payload:
+        t = str(payload.get("title") or "").strip()
+        if not t:
+            raise SystemExit(tr("标题不能为空", "Title must not be empty"))
+        card["title"] = t
+    if "description" in payload:
+        card["description"] = str(payload.get("description") or "").strip()
+    if "ddl" in payload:
+        card["ddl"] = norm_ddl(payload.get("ddl"))
+    if "priority" in payload and payload.get("priority") is not None:
+        new_prio = norm_prio(payload.get("priority"))
+        if loc == "board" and new_prio != card.get("priority"):
+            move_to_priority(store, card, new_prio)
+        else:
+            card["priority"] = new_prio
+    status_from = None
+    if "status" in payload and payload.get("status") is not None:
+        if loc == "archive" or is_terminal(card):
+            raise SystemExit(tr("已归档卡片不能改状态，请先 undo", "Archived card status cannot be changed; run undo first"))
+        ns = norm_status(payload.get("status"))
+        if ns != card.get("status"):
+            status_from = card.get("status")
+            card["status"] = ns
+            card["status_updated_at"] = iso(now_dt())
+        if ns not in ("paused", "blocked"):
+            card["status_note"] = ""
+    if "status_note" in payload and card.get("status") in ("paused", "blocked"):
+        card["status_note"] = str(payload.get("status_note") or "").strip()
+    if status_from is not None:
+        log_status_change(card, status_from, card["status"], at=card["status_updated_at"], note=card.get("status_note"))
+    if "subtasks" in payload and isinstance(payload.get("subtasks"), list):
+        now = now_dt()
+        new_subs = []
+        for st in payload["subtasks"]:
+            if not isinstance(st, dict):
+                continue
+            title = str(st.get("title") or "").strip()
+            if not title:
+                continue
+            done = bool(st.get("done"))
+            completed_at = st.get("completed_at") if done else None
+            if done and not completed_at:
+                completed_at = iso(now)
+            new_subs.append({
+                "title": title,
+                "description": str(st.get("description") or "").strip(),
+                "done": done,
+                "completed_at": completed_at,
+            })
+        card["subtasks"] = new_subs
+    # 弹窗里写了评论却直接点「保存修改」/ 点「发表评论」：评论随 patch 提交，只归属这张卡
+    comment_ev = None
+    raw_comment = payload.get("comment")
+    if raw_comment not in (None, ""):
+        if not isinstance(raw_comment, str):
+            raise SystemExit(tr("comment 必须是字符串", "comment must be a string"))
+        if raw_comment.strip():
+            comment_ev = append_comment(card, raw_comment, author=payload.get("author"))
+
+    diffs = []
+    if before.get("title") != card.get("title"):
+        diffs.append(tr("标题", "Title"))
+    if before.get("description") != card.get("description"):
+        diffs.append(tr("描述", "Description"))
+    if before.get("ddl") != card.get("ddl"):
+        diffs.append(tr(f"DDL={card.get('ddl') or '无'}", f"DDL={card.get('ddl') or 'none'}"))
+    if before.get("priority") != card.get("priority"):
+        diffs.append(tr(f"泳道 {before.get('priority')}→{card.get('priority')}", f"Lane {before.get('priority')}→{card.get('priority')}"))
+    if before.get("status") != card.get("status"):
+        diffs.append(tr(f"状态 {status_label(before.get('status'))} → {status_label(card.get('status'))}",
+                        f"Status {status_label(before.get('status'))} → {status_label(card.get('status'))}"))
+    if (before.get("status_note") or "") != (card.get("status_note") or ""):
+        if card.get("status") in ("paused", "blocked") or before.get("status") in ("paused", "blocked"):
+            diffs.append(tr("状态备注", "Status note"))
+    if before.get("subtasks") != card.get("subtasks"):
+        diffs.append(tr("子任务", "Subtasks"))
+
+    if diffs:
+        journal_add("edit_archive" if loc == "archive" else "edit", card,
+                    detail=tr("；".join(diffs), "; ".join(diffs)))
+    if comment_ev:
+        journal_add("comment", card, detail=preview(comment_ev["body"]))
+    if finalize == "done":
+        complete_card(store, card)
+        print(tr(f"已完成：{card['id']} {card['title']}", f"Completed: {card['id']} {card['title']}"))
+        return
+    if finalize == "cancel":
+        cancel_card(store, card, reason=str(payload.get("cancel_reason") or ""))
+        print(tr(f"已取消：{card['id']} {card['title']}", f"Canceled: {card['id']} {card['title']}"))
+        return
+    if diffs or comment_ev:
+        persist_card(store, card, loc)
+    print(tr(f"已更新：{card['id']}" + ("" if (diffs or comment_ev) else "（无变化）"),
+             f"Updated: {card['id']}" + ("" if (diffs or comment_ev) else " (no changes)")))
+
+
+def cmd_comment(args):
+    """添加评论：comment <id> "正文" [--author 名字]。评论只归属这一张卡（widget 弹窗经 patch 的 comment 字段提交）。"""
+    store = load_store()
+    card, loc = locate_card(store, args.id)
+    ev = append_comment(card, args.body, author=args.author)
+    persist_card(store, card, loc)
+    journal_add("comment", card, detail=preview(ev["body"]))
+    print(tr(f"已添加评论：{card['id']} {card.get('title', '')}", f"Comment added: {card['id']} {card.get('title', '')}"))
 
 
 def cmd_move(args):
@@ -660,15 +1342,15 @@ def cmd_move(args):
     else:
         new = min(len(group) - 1, old + 1)
     if new == old:
-        print("已在该方向尽头")
+        print(tr("已在该方向尽头", "Already at the end"))
         return
     group.pop(old)
     group.insert(new, c)
     it = iter(group)
     cards[:] = [next(it) if x.get("priority") == prio else x for x in cards]
     save_store(store)
-    journal_add("列内调序", c, detail=args.direction)
-    print(f"已移动：{c['title']}（{args.direction}）")
+    journal_add("move", c, detail=args.direction)
+    print(tr(f"已移动：{c['title']}（{args.direction}）", f"Moved: {c['title']} ({args.direction})"))
 
 
 def cmd_remove(args):
@@ -682,8 +1364,12 @@ def cmd_remove(args):
     if args.purge:
         archive_remove(c["id"])
     save_store(store)
-    journal_add("删除卡片", c, detail=f"备份 {backup.name}" + ("；归档清除" if args.purge else ""))
-    print(f"已删除：{c['title']}（备份 {backup}）" + ("，归档已清除" if args.purge else ""))
+    detail = tr(f"备份 {backup.name}", f"backup {backup.name}")
+    if args.purge:
+        detail += tr("；归档清除", "; archive purged")
+    journal_add("delete", c, detail=detail)
+    print(tr(f"已删除：{c['title']}（备份 {backup}）" + ("，归档已清除" if args.purge else ""),
+             f"Deleted: {c['title']} (backup {backup})" + (", archive purged" if args.purge else "")))
 
 
 def cmd_clear(args):
@@ -691,42 +1377,48 @@ def cmd_clear(args):
     prio = norm_prio(args.priority) if args.priority else None
     kept, removed = [], 0
     for c in store["cards"]:
-        if c.get("completed_at") and (prio is None or c.get("priority") == prio):
+        if is_terminal(c) and (prio is None or c.get("priority") == prio):
             removed += 1
             continue
         kept.append(c)
     store["cards"] = kept
     save_store(store)
     if removed:
-        journal_add("清理已完成卡片", None, detail=f"共 {removed} 张" + (f"（{prio}）" if prio else ""))
-    print(f"已清已完成卡片 {removed} 张（归档保留在 {ARCHIVE_DIR}）")
+        journal_add("clear", None, detail=tr(f"共 {removed} 张" + (f"（{prio}）" if prio else ""),
+                                              f"{removed} card(s)" + (f" ({prio})" if prio else "")))
+    print(tr(f"已清已完成卡片 {removed} 张（归档保留在 {ARCHIVE_DIR}）",
+             f"Cleared {removed} finished card(s) (archive kept in {ARCHIVE_DIR})"))
 
 
 def cmd_archive(args):
     months = sorted(p.stem for p in ARCHIVE_DIR.glob("*.md")) if ARCHIVE_DIR.exists() else []
     if args.list:
         if not months:
-            print("（还没有归档）")
+            print(tr("（还没有归档）", "(No archive yet)"))
             return
         for m in months:
-            print(f"{m}.md  {len(read_archive(ARCHIVE_DIR / f'{m}.md'))} 条")
+            print(tr(f"{m}.md  {len(read_archive(ARCHIVE_DIR / f'{m}.md'))} 条",
+                     f"{m}.md  {len(read_archive(ARCHIVE_DIR / f'{m}.md'))} entries"))
         return
     month = args.month or now_dt().strftime("%Y-%m")
     if not re.match(r"^\d{4}-\d{2}$", month):
-        raise SystemExit("月份格式应为 YYYY-MM")
+        raise SystemExit(tr("月份格式应为 YYYY-MM", "Month must be YYYY-MM"))
     path = ARCHIVE_DIR / f"{month}.md"
     if path.exists():
         print(path.read_text(encoding="utf-8").rstrip())
     else:
-        print(f"（{month} 无归档）")
-    # 跨月补充：本月创建、他月完成
+        print(tr(f"（{month} 无归档）", f"(No archive for {month})"))
+    # 跨月补充：本月创建、他月结束
     cross = [(m, e) for m, e in archive_entries_all()
              if (e.get("created_at") or "")[:7] == month
-             and (e.get("completed_at") or "")[:7] != month]
+             and (terminal_at(e) or "")[:7] != month]
     if cross:
-        print(f"\n## 本月创建、他月完成（跨月卡片，{len(cross)} 条）\n")
+        print(tr(f"\n## 本月创建、他月完成（跨月卡片，{len(cross)} 条）\n",
+                 f"\n## Created this month, finished later (cross-month, {len(cross)})\n"))
         for m, e in cross:
-            print(f"- [{e['priority']}] {e['title']} · 建 {fmt_ts(e['created_at'])} · 完 {fmt_ts(e['completed_at'])} → 见 {m}.md [{e['id']}]")
+            st = tr("完成", "done") if e.get("completed_at") else tr("取消", "canceled")
+            print(tr(f"- [{e['priority']}] {e['title']} · 建 {fmt_ts(e.get('created_at'))} · {st} {fmt_ts(terminal_at(e))} → 见 {m}.md [{e['id']}]",
+                     f"- [{e['priority']}] {e['title']} · created {fmt_ts(e.get('created_at'))} · {st} {fmt_ts(terminal_at(e))} → see {m}.md [{e['id']}]"))
 
 
 def cmd_find(args):
@@ -734,26 +1426,223 @@ def cmd_find(args):
     hits = []
 
     def match_card(c):
-        blob = " ".join([c.get("title", ""), c.get("description", ""),
-                         " ".join(s.get("title", "") + " " + s.get("description", "") for s in c.get("subtasks", []))])
+        blob = " ".join([c.get("title", ""), c.get("description", ""), c.get("status_note", ""),
+                         " ".join(s.get("title", "") + " " + s.get("description", "") for s in c.get("subtasks", [])),
+                         " ".join(str(e.get("body") or "") for e in card_timeline(c) if e.get("type") == "comment")])
         return kw in blob.lower()
 
     for m, e in archive_entries_all():
         if match_card(e):
-            hits.append(f"[归档 {m}] {card_line(e)}")
+            hits.append(tr(f"[归档 {m}] ", f"[archive {m}] ") + card_line(e))
     store = load_store()
     for c in store["cards"]:
         if match_card(c):
-            hits.append(f"[在板 {c.get('priority')}] {card_line(c)}")
+            hits.append(tr(f"[在板 {c.get('priority')}] ", f"[board {c.get('priority')}] ") + card_line(c))
     if HISTORY_DIR.exists():
         for path in sorted(HISTORY_DIR.glob("*.md")):
             for line in path.read_text(encoding="utf-8").splitlines():
-                if line.startswith("- ") and kw in line.lower():
-                    hits.append(f"[变更 {path.stem}] {strip_event_comment(line)[2:]}")
+                rendered = render_history_line(line)
+                if line.startswith("- ") and kw in rendered.lower():
+                    hits.append(tr(f"[变更 {path.stem}] ", f"[history {path.stem}] ") + rendered[2:])
     if not hits:
-        print(f"未找到含「{args.keyword}」的卡片（已查全部月份归档 + 在板卡 + 变更记录）")
+        print(tr(f"未找到含「{args.keyword}」的卡片（已查全部月份归档 + 在板卡 + 变更记录）",
+                 f"No cards matching \"{args.keyword}\" (searched all archives + board + change log)"))
         return
     print("\n".join(hits))
+
+
+# ---------- 回顾（review） ----------
+
+def iter_history_events():
+    if not HISTORY_DIR.exists():
+        return
+    for path in sorted(HISTORY_DIR.glob("*.md")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = HISTORY_EVENT_RE.search(line)
+            if not m:
+                continue
+            try:
+                ev = json.loads(m.group(1))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(ev, dict):
+                yield ev
+
+
+def review_range(args):
+    today = now_dt().date()
+    if args.days is not None:
+        if args.days < 1:
+            raise SystemExit(tr("--days 必须是正整数", "--days must be a positive integer"))
+        return today - timedelta(days=args.days - 1), today, tr(f"最近 {args.days} 天", f"Last {args.days} days")
+    target = args.target or today.strftime("%Y-%m")
+    if re.match(r"^\d{4}$", target):
+        return date(int(target), 1, 1), date(int(target), 12, 31), target
+    if re.match(r"^\d{4}-\d{2}$", target):
+        s = datetime.strptime(target + "-01", "%Y-%m-%d").date()
+        e = (s.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        return s, e, target
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", target):
+        d = datetime.strptime(target, "%Y-%m-%d").date()
+        return d, d, target
+    raise SystemExit(tr("review 参数应为 YYYY / YYYY-MM / YYYY-MM-DD 或 --days N",
+                        "review target must be YYYY / YYYY-MM / YYYY-MM-DD or --days N"))
+
+
+def cmd_review(args):
+    start, end, label = review_range(args)
+    entries = [e for _, e in archive_entries_all()]
+    done, canceled = [], []
+    for e in entries:
+        cdt = parse_iso(e.get("completed_at"))
+        if cdt and start <= cdt.date() <= end:
+            done.append((e, cdt))
+        xdt = parse_iso(e.get("canceled_at"))
+        if xdt and start <= xdt.date() <= end:
+            canceled.append((e, xdt))
+    created = 0
+    for ev in iter_history_events():
+        code = ev.get("action_code") or LEGACY_ACTION_CODES.get(ev.get("action"), "")
+        if code != "create":
+            continue
+        dt = parse_iso(ev.get("ts"))
+        if dt and start <= dt.date() <= end:
+            created += 1
+    prio_counts = {p: sum(1 for e, _ in done if e.get("priority") == p) for p in PRIORITIES}
+    cycles = []
+    for e, cdt in done:
+        c0 = parse_iso(e.get("created_at"))
+        if c0:
+            cycles.append(max(0.0, (cdt - c0).total_seconds()))
+    avg = sum(cycles) / len(cycles) if cycles else None
+
+    print(tr(f"## {label} 回顾", f"## Review · {label}"))
+    print(tr(f"区间：{start} ~ {end}", f"Range: {start} ~ {end}"))
+    prio_s = " · ".join(f"{p} {prio_counts[p]}" for p in PRIORITIES)
+    print(tr(f"- 完成：{len(done)} 项（{prio_s}）", f"- Completed: {len(done)} ({prio_s})"))
+    print(tr(f"- 取消：{len(canceled)} 项", f"- Canceled: {len(canceled)}"))
+    print(tr(f"- 新增：{created} 项", f"- Created: {created}"))
+    if avg is not None:
+        print(tr(f"- 平均完成周期：{avg / 86400:.1f} 天（创建 → 完成）",
+                 f"- Average cycle time: {avg / 86400:.1f} d (created → completed)"))
+    if done:
+        buckets = {}
+        by_month = (end - start).days > 45
+        for e, cdt in done:
+            key = cdt.strftime("%Y-%m") if by_month else cdt.strftime("%Y-%m-%d")
+            buckets[key] = buckets.get(key, 0) + 1
+        print(tr("完成分布：", "Completion distribution:"))
+        for key in sorted(buckets):
+            n = buckets[key]
+            print(f"  {key}  {'█' * min(n, 20)} {n}")
+        print(tr("已完成：", "Completed:"))
+        for e, cdt in sorted(done, key=lambda t: t[1]):
+            c0 = parse_iso(e.get("created_at"))
+            extra = ""
+            if c0:
+                extra = tr(f" · 周期 {(cdt - c0).total_seconds() / 86400:.1f} 天",
+                           f" · cycle {(cdt - c0).total_seconds() / 86400:.1f} d")
+            when_s = tr(f"完成 {cdt.strftime('%m-%d %H:%M')}", f"done {cdt.strftime('%m-%d %H:%M')}")
+            print(f"  [{e.get('priority', '?')}] {e.get('title', '')} · {when_s}{extra} [{e.get('id', '')}]")
+    if canceled:
+        print(tr("已取消：", "Canceled:"))
+        for e, xdt in sorted(canceled, key=lambda t: t[1]):
+            reason = ""
+            if e.get("cancel_reason"):
+                reason = tr(f" · 原因：{e['cancel_reason']}", f" · reason: {e['cancel_reason']}")
+            when_s = tr(f"取消 {xdt.strftime('%m-%d %H:%M')}", f"canceled {xdt.strftime('%m-%d %H:%M')}")
+            print(f"  [{e.get('priority', '?')}] {e.get('title', '')} · {when_s}{reason} [{e.get('id', '')}]")
+    if not done and not canceled:
+        print(tr("（该区间没有完成或取消的任务）", "(No completed or canceled tasks in this range)"))
+
+
+def cmd_lang(args):
+    global _LANG_CACHE
+    if args.value is None:
+        cfg_lang = str(load_config().get("lang", "auto"))
+        print(tr(f"当前语言：{get_lang()}（config.json: {cfg_lang}；环境变量 STICKIES_LANG 优先）",
+                 f"Current language: {get_lang()} (config.json: {cfg_lang}; STICKIES_LANG env has priority)"))
+        return
+    v = args.value.strip().lower()
+    if v not in ("auto", "zh", "en"):
+        raise SystemExit(tr("lang 只能是 auto / zh / en", "lang must be auto / zh / en"))
+    cfg = load_config()
+    cfg["lang"] = v
+    save_config(cfg)
+    _LANG_CACHE = None
+    print(tr(f"语言已设为 {v}（当前生效：{get_lang()}）", f"Language set to {v} (effective: {get_lang()})"))
+
+
+def cmd_layout(args):
+    """查看/设置布局模式：layout [swimlane|clothesline]。只写 config.json，不动 cards / archive / history。"""
+    global _LAYOUT_CACHE
+    if args.value is None:
+        cfg_layout = str(load_config().get("layout", "")).strip() or tr("未设置", "unset")
+        print(tr(f"当前布局模式：{get_layout()} {layout_label(get_layout())}（config.json: {cfg_layout}；"
+                 f"环境变量 STICKIES_LAYOUT 优先；未指定时默认 {DEFAULT_LAYOUT}）",
+                 f"Current layout: {get_layout()} {layout_label(get_layout())} (config.json: {cfg_layout}; "
+                 f"STICKIES_LAYOUT env has priority; default {DEFAULT_LAYOUT})"))
+        return
+    v = norm_layout(args.value)
+    cfg = load_config()
+    cfg["layout"] = v
+    save_config(cfg)
+    _LAYOUT_CACHE = None
+    print(tr(f"布局模式已设为 {v} {layout_label(v)}（当前生效：{get_layout()}；只改 widget 呈现，卡片数据不变）",
+             f"Layout set to {v} {layout_label(v)} (effective: {get_layout()}; presentation only, card data unchanged)"))
+
+
+def cmd_template(args):
+    """新增卡片录入模板：agent 先问齐再写；手动 widget 表单自带字段不套此模板。"""
+    if args.json:
+        out = {
+            "priority": "",
+            "title": "",
+            "description": "",
+            "ddl": None,
+            "status": "todo",
+            "status_note": "",
+            "subtasks": [{"title": "", "description": ""}],
+            "bottom": False,
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        return
+    if get_lang() == "zh":
+        print("""# 新增卡片录入模板（agent 先问齐再写；手动 widget 表单除外）
+
+必填：
+- 优先级 P0–P4（P0 ≤3 / P1 ≤5 / P2 ≤7 / P3 ≤7 / P4 ≤7；超限先问砍/合并/降级）
+- 标题（动作+对象，≤20 字；不编项目名）
+- 描述（背景、细节、下一步）
+- 状态：todo 未开始（默认）/ doing 进行中 / paused 暂停 / blocked 阻塞
+
+选填（没提就用默认并说明）：
+- DDL：YYYY-MM-DD 或 YYYY-MM-DD HH:MM（只写真实截止，没有就空）
+- 子任务：每条 标题 + 可选描述（建议 ≤7 条）
+- 状态原因：仅 paused/blocked（等谁、等什么）
+
+填写方式：
+- CLI：stickies add p2 "标题" --desc "描述" --ddl 2026-12-31 --sub "子任务 | 描述" --status todo [--status-note "…"]
+- JSON：stickies template --json 填好后经 stdin 交给 stickies add-json
+- 手动：widget 的「＋ 新增任务」表单自带这些字段（泳道在列底，晾衣架在便签底部）""")
+    else:
+        print("""# New card intake template (have the agent ask first; manual widget form is exempt)
+
+Required:
+- Priority P0–P4 (P0 <=3 / P1 <=5 / P2 <=7 / P3 <=7 / P4 <=7; if over limit ask to cut/merge/downgrade)
+- Title (action + object, <=20 chars; do not invent project names)
+- Description (background, details, next step)
+- Status: todo Not started (default) / doing In progress / paused Paused / blocked Blocked
+
+Optional (default and say so if not mentioned):
+- DDL: YYYY-MM-DD or YYYY-MM-DD HH:MM (only real deadlines; leave empty otherwise)
+- Subtasks: title + optional description each (<=7 recommended)
+- Status note: only for paused/blocked (waiting on whom/what)
+
+How to submit:
+- CLI: stickies add p2 "Title" --desc "Description" --ddl 2026-12-31 --sub "Subtask | description" --status todo [--status-note "..."]
+- JSON: fill `stickies template --json` and pipe it to stickies add-json
+- Manual: the widget "+ Add task" form already asks for these fields (bottom of each lane, or of each note in clothesline layout)""")
 
 
 # ---------- 屏幕 / 显示 / 位置（沿用原逻辑） ----------
@@ -809,7 +1698,8 @@ def osa_set_widgets(prop, value):
         f'tell application id "tracesOf.Uebersicht" to set {prop} of every widget to {value}'
     )
     if not ok:
-        print(f"警告：Übersicht 未响应（{err}），设置将在 App 启动后生效", file=sys.stderr)
+        print(tr(f"警告：Übersicht 未响应（{err}），设置将在 App 启动后生效",
+                 f"Warning: Übersicht did not respond ({err}); setting will take effect after app launch"), file=sys.stderr)
 
 
 def cmd_display(args):
@@ -818,7 +1708,7 @@ def cmd_display(args):
     if mode == "all":
         mode = "both"
     if mode not in ("external", "both", "main", "off"):
-        raise SystemExit("display 只能是 external / both / main / off")
+        raise SystemExit(tr("display 只能是 external / both / main / off", "display must be external / both / main / off"))
     atomic_write(DIR / "display.txt", mode + "\n")
     write_screen_meta()
     if mode == "off":
@@ -826,7 +1716,8 @@ def cmd_display(args):
     else:
         osa_set_widgets("showOnAllScreens", "true")
         osa_set_widgets("hidden", "false")
-    print(f"显示范围已设为 {mode}；每块屏的位置分别用 place auto 按屏宽避开图标")
+    print(tr(f"显示范围已设为 {mode}；每块屏的位置分别用 place auto 按屏宽避开图标",
+             f"Display scope set to {mode}; use place auto per screen width to avoid icons"))
 
 
 def grid_find(icons, W, H):
@@ -846,14 +1737,15 @@ def cmd_place(args):
     mode = args.mode
     if mode == "left":
         atomic_write(DIR / "place.txt", "28 26\n")
-        print("位置已设为左上角")
+        print(tr("位置已设为左上角", "Position set to top-left"))
         return
     if mode == "right":
         atomic_write(DIR / "place.txt", "900 26\n")
-        print("位置已设为右上角（x=900，按屏宽自行 place auto 更准）")
+        print(tr("位置已设为右上角（x=900，按屏宽自行 place auto 更准）",
+                 "Position set to top-right (x=900; place auto is more accurate per screen width)"))
         return
     if mode != "auto":
-        raise SystemExit("place 只能是 auto / left / right")
+        raise SystemExit(tr("place 只能是 auto / left / right", "place must be auto / left / right"))
     script = '''
 tell application "Finder"
   set b to bounds of window of desktop
@@ -870,7 +1762,8 @@ end tell
     ok, raw, _ = run_osascript(script)
     if not ok or not raw:
         atomic_write(DIR / "place.txt", "28 26\n")
-        print("读不到桌面图标位置（可能未授权自动化），默认左上角 28,26")
+        print(tr("读不到桌面图标位置（可能未授权自动化），默认左上角 28,26",
+                 "Cannot read desktop icon positions (automation not permitted?); defaulting to top-left 28,26"))
         return
     lines = [l.split() for l in raw.splitlines() if l.strip()]
     icons_global = [(int(a), int(b)) for a, b in lines[1:]]
@@ -884,61 +1777,71 @@ end tell
         icons = [(x % W, y) for x, y in icons_global]
         x, y, hit = grid_find(icons, W, H)
         atomic_write(DIR / f"place-{W}.txt", f"{x} {y}\n")
-        print(f"屏 {W}x{H}：便签放 x={x} y={y}（与 {hit} 个图标重叠）")
+        print(tr(f"屏 {W}x{H}：便签放 x={x} y={y}（与 {hit} 个图标重叠）",
+                 f"Screen {W}x{H}: board at x={x} y={y} ({hit} icon overlap(s))"))
 
 
 def cmd_refresh(args):
     ok, _, err = run_osascript('tell application id "tracesOf.Uebersicht" to refresh')
     if ok:
-        print("已刷新")
+        print(tr("已刷新", "Refreshed"))
     else:
-        print(f"刷新失败：{err}", file=sys.stderr)
+        print(tr(f"刷新失败：{err}", f"Refresh failed: {err}"), file=sys.stderr)
 
 
 def cmd_doctor(args):
     prof = system_profiler_displays()
-    print("== 屏幕 ==")
+    print(tr("== 屏幕 ==", "== Displays =="))
     for line in prof.splitlines():
         if any(k in line for k in ("Display Type", "Resolution", "UI Looks", "Main Display")):
             print(line)
     sc = screens_count()
     mw, mh = main_logical()
-    print(f"屏幕数: {sc}  主屏逻辑分辨率: {f'{mw}x{mh}' if mw else '未知'}")
-    print("== 策略与位置 ==")
+    print(tr(f"屏幕数: {sc}  主屏逻辑分辨率: {f'{mw}x{mh}' if mw else '未知'}",
+             f"Screens: {sc}  Main logical resolution: {f'{mw}x{mh}' if mw else 'unknown'}"))
+    print(tr("== 策略与位置 ==", "== Policy & position =="))
     disp = (DIR / "display.txt").read_text().strip() if (DIR / "display.txt").exists() else "external"
     print(f"display: {disp}")
     for f in sorted(DIR.glob("place*.txt")):
         print(f"{f.name}: {f.read_text().strip()}")
-    print("== 运行状态 ==")
+    print(tr("== 语言 ==", "== Language =="))
+    print(tr(f"当前语言: {get_lang()}（config: {load_config().get('lang', 'auto')}）",
+             f"Language: {get_lang()} (config: {load_config().get('lang', 'auto')})"))
+    cfg_layout = str(load_config().get("layout", "")).strip() or tr("未设置（默认泳道）", "unset (default swimlane)")
+    print(tr(f"布局模式: {get_layout()} {layout_label(get_layout())}（config: {cfg_layout}；只影响 widget 呈现，不影响卡片数据）",
+             f"Layout: {get_layout()} {layout_label(get_layout())} (config: {cfg_layout}; affects widget presentation only)"))
+    print(tr("== 运行状态 ==", "== Runtime =="))
     r = subprocess.run(["pgrep", "-if", "uebersicht"], capture_output=True, text=True)
-    print("Übersicht: " + ("运行中" if r.stdout.strip() else "未运行"))
+    print("Übersicht: " + (tr("运行中", "running") if r.stdout.strip() else tr("未运行", "not running")))
     widgets_dir = Path.home() / "Library" / "Application Support" / "Übersicht" / "widgets"
     w = [p.name for p in widgets_dir.glob("*") if "stickies" in p.name.lower()] if widgets_dir.exists() else []
-    print("widget: " + (", ".join(w) if w else "未安装"))
+    print("widget: " + (", ".join(w) if w else tr("未安装", "not installed")))
     widths = re.findall(r"UI Looks like: (\d+)", prof)
     if sc >= 2 and str(mw) in widths:
-        print("警告: 扩展屏逻辑宽与主屏相同，external 判定可能失效，请在 Übersicht 菜单手动选屏")
-    print("== 卡片与归档 ==")
+        print(tr("警告: 扩展屏逻辑宽与主屏相同，external 判定可能失效，请在 Übersicht 菜单手动选屏",
+                 "Warning: external screen logical width equals main screen; external detection may fail; pick screen manually in Übersicht menu"))
+    print(tr("== 卡片与归档 ==", "== Cards & archive =="))
     if CARDS_PATH.exists():
         store = load_store()
         counts = {p: sum(1 for c in store["cards"] if c.get("priority") == p) for p in PRIORITIES}
-        done = sum(1 for c in store["cards"] if c.get("completed_at"))
+        done = sum(1 for c in store["cards"] if is_terminal(c))
         detail = " / ".join(f"{p} {counts[p]}" for p in PRIORITIES)
-        print(f"在板卡片: {len(store['cards'])}（{detail}，其中已完成残留 {done}）")
+        print(tr(f"在板卡片: {len(store['cards'])}（{detail}，其中已结束残留 {done}）",
+                 f"On-board cards: {len(store['cards'])} ({detail}; {done} terminal leftovers)"))
     else:
-        print("cards.json 尚未创建")
+        print(tr("cards.json 尚未创建", "cards.json not created yet"))
     if ARCHIVE_DIR.exists():
         ms = sorted(ARCHIVE_DIR.glob("*.md"))
-        print("归档月份: " + (", ".join(m.stem for m in ms) if ms else "（无）"))
+        print(tr("归档月份: ", "Archive months: ") + (", ".join(m.stem for m in ms) if ms else tr("（无）", "(none)")))
     else:
-        print("归档目录: （无）")
+        print(tr("归档目录: （无）", "Archive dir: (none)"))
     if HISTORY_DIR.exists():
         hms = sorted(HISTORY_DIR.glob("*.md"))
-        print("变更记录月份: " + (", ".join(m.stem for m in hms) if hms else "（无）"))
+        print(tr("变更记录月份: ", "History months: ") + (", ".join(m.stem for m in hms) if hms else tr("（无）", "(none)")))
     else:
-        print("变更记录目录: （无）")
+        print(tr("变更记录目录: （无）", "History dir: (none)"))
     cli_link = Path.home() / ".local" / "bin" / "stickies"
-    print("CLI 软链: " + (str(cli_link.resolve()) if cli_link.exists() else "未安装（widget 需要 ~/.local/bin/stickies）"))
+    print(tr("CLI 软链: ", "CLI symlink: ") + (str(cli_link.resolve()) if cli_link.exists() else tr("未安装（widget 需要 ~/.local/bin/stickies）", "not installed (widget needs ~/.local/bin/stickies)")))
 
 
 def cmd_init(args):
@@ -951,13 +1854,33 @@ def cmd_init(args):
     if not (DIR / "display.txt").exists():
         atomic_write(DIR / "display.txt", "external\n")
     write_screen_meta()
-    print(f"便签目录：{DIR}")
-    print("数据：cards.json（在板卡） + archive/YYYY-MM.md（月度归档） + history/YYYY-MM.md（变更记录）")
-    print("常用：stickies add p0 \"标题\" --ddl 2026-12-31 --desc 描述 --sub \"子任务 | 描述\" · stickies list · stickies relocate <id> <p0-p4> · stickies history [YYYY-MM-DD] · stickies done <id> · stickies archive")
+    print(tr(f"便签目录：{DIR}", f"Stickies dir: {DIR}"))
+    print(tr("数据：cards.json（在板卡） + archive/YYYY-MM.md（月度归档） + history/YYYY-MM.md（变更记录）",
+             "Data: cards.json (on board) + archive/YYYY-MM.md (monthly archive) + history/YYYY-MM.md (change log)"))
+    print(tr("常用：stickies add p0 \"标题\" --ddl 2026-12-31 --desc 描述 --sub \"子任务 | 描述\" · stickies list · stickies status <id> doing · stickies relocate <id> <p0-p4> · stickies history [YYYY-MM-DD] · stickies done <id> · stickies review · stickies archive",
+             "Common: stickies add p0 \"Title\" --ddl 2026-12-31 --desc \"...\" --sub \"Subtask | desc\" · stickies list · stickies status <id> doing · stickies relocate <id> <p0-p4> · stickies history [YYYY-MM-DD] · stickies done <id> · stickies review · stickies archive"))
+
+
+def compute_board_stats(now):
+    today = now.date()
+    week_start = today - timedelta(days=today.weekday())
+    stats = {"today_done": 0, "week_done": 0, "month_done": 0}
+    for _, e in archive_entries_all():
+        dt = parse_iso(e.get("completed_at"))
+        if not dt:
+            continue
+        d = dt.date()
+        if d == today:
+            stats["today_done"] += 1
+        if week_start <= d <= today:
+            stats["week_done"] += 1
+        if d.year == today.year and d.month == today.month:
+            stats["month_done"] += 1
+    return stats
 
 
 def cmd_board(args):
-    """widget 用：输出一坨 JSON（display/screens/places/cards/now）。"""
+    """widget 用：输出一坨 JSON（display/screens/places/cards/now/lang/layout/stats）。"""
     store = load_store(quiet=True)
     places = {}
     for f in sorted(DIR.glob("place*.txt")):
@@ -977,26 +1900,30 @@ def cmd_board(args):
         screens = int((DIR / "screens.txt").read_text().strip())
     except (OSError, ValueError):
         screens = 1
+    now = now_dt()
     out = {
         "display": disp,
         "mainw": mainw,
         "screens": screens,
         "places": places,
-        "now": iso(now_dt()),
-        "cards": [c for c in store["cards"] if not c.get("completed_at")],
+        "now": iso(now),
+        "lang": get_lang(),
+        "layout": get_layout(),
+        "stats": compute_board_stats(now),
+        "cards": [c for c in store["cards"] if not is_terminal(c)],
     }
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
 
 
 def cmd_migrate(args):
     if CARDS_PATH.exists():
-        print("cards.json 已存在，无需迁移")
+        print(tr("cards.json 已存在，无需迁移", "cards.json already exists; nothing to migrate"))
         return
     store = migrate_legacy()
     if store is None:
-        print("没有找到旧 p0/p1/p2.txt")
+        print(tr("没有找到旧 p0/p1/p2.txt", "No legacy p0/p1/p2.txt found"))
         return
-    print(f"已迁移 {len(store['cards'])} 条到 {CARDS_PATH}")
+    print(tr(f"已迁移 {len(store['cards'])} 条到 {CARDS_PATH}", f"Migrated {len(store['cards'])} card(s) to {CARDS_PATH}"))
 
 
 # ---------- argparse ----------
@@ -1004,113 +1931,179 @@ def cmd_migrate(args):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="stickies",
-        description="卡片式桌面便签 CLI：一任务一卡，横向 P0/P1/P2，月度 markdown 归档",
+        description=tr("卡片式桌面便签 CLI：一任务一卡，五列优先级 + 状态，月度归档与回顾",
+                       "Card-style desktop stickies CLI: one task per card, five priority lanes + status, monthly archive & review"),
     )
     sub = p.add_subparsers(dest="cmd")
 
-    sp = sub.add_parser("init", help="初始化目录")
+    sp = sub.add_parser("init", help=tr("初始化目录", "Initialize data directory"))
     sp.set_defaults(fn=cmd_init)
 
-    sp = sub.add_parser("migrate", help="把旧 p0/p1/p2.txt 迁移成卡片")
+    sp = sub.add_parser("migrate", help=tr("把旧 p0/p1/p2.txt 迁移成卡片", "Migrate legacy p0/p1/p2.txt into cards"))
     sp.set_defaults(fn=cmd_migrate)
 
-    sp = sub.add_parser("add", help="新增卡片：add <p0|p1|p2> <标题> [--desc] [--ddl] [--sub]")
+    sp = sub.add_parser("add", help=tr("新增卡片：add <p0-p4> <标题> [--desc] [--ddl] [--sub] [--status]",
+                                       "Add card: add <p0-p4> <title> [--desc] [--ddl] [--sub] [--status]"))
     sp.add_argument("priority")
     sp.add_argument("title")
-    sp.add_argument("--desc", default="", help="任务描述")
-    sp.add_argument("--ddl", default=None, help="YYYY-MM-DD 或 'YYYY-MM-DD HH:MM'")
-    sp.add_argument("--sub", action="append", help="子任务：'标题' 或 '标题 | 描述'，可重复")
-    sp.add_argument("--bottom", action="store_true", help="插到列底（默认插列顶）")
+    sp.add_argument("--desc", default="", help=tr("任务描述", "Description"))
+    sp.add_argument("--ddl", default=None, help=tr("YYYY-MM-DD 或 'YYYY-MM-DD HH:MM'", "YYYY-MM-DD or 'YYYY-MM-DD HH:MM'"))
+    sp.add_argument("--sub", action="append", help=tr("子任务：'标题' 或 '标题 | 描述'，可重复", "Subtask: 'title' or 'title | description'; repeatable"))
+    sp.add_argument("--status", default=None, help=tr("状态：todo/doing/paused/blocked（默认 todo）", "Status: todo/doing/paused/blocked (default todo)"))
+    sp.add_argument("--status-note", default="", help=tr("暂停/阻塞原因", "Reason note for paused/blocked"))
+    sp.add_argument("--bottom", action="store_true", help=tr("插到列底（默认插列顶）", "Insert at lane bottom (default top)"))
     sp.set_defaults(fn=cmd_add)
 
-    sp = sub.add_parser("add-json", help="从 stdin 读 JSON 新增卡片（widget 用）")
+    sp = sub.add_parser("add-json", help=tr("从 stdin 读 JSON 新增卡片（widget 用）", "Add card from stdin JSON (for widget)"))
     sp.set_defaults(fn=cmd_add_json)
 
-    sp = sub.add_parser("list", help="列出三列卡片")
+    sp = sub.add_parser("list", help=tr("列出五列卡片", "List cards in five lanes"))
     sp.set_defaults(fn=cmd_list)
 
-    sp = sub.add_parser("show", help="查看一张卡（JSON）")
+    sp = sub.add_parser("show", help=tr("查看一张卡（JSON，可查归档）", "Show one card (JSON; searches archive too)"))
     sp.add_argument("id")
     sp.set_defaults(fn=cmd_show)
 
-    sp = sub.add_parser("done", help="标记完成（写完成时间并归档）")
+    sp = sub.add_parser("done", help=tr("标记完成（写完成时间并归档）", "Mark done (record time and archive)"))
     sp.add_argument("id")
     sp.set_defaults(fn=cmd_done)
 
-    sp = sub.add_parser("undo", help="取消完成（移出归档）")
+    sp = sub.add_parser("cancel", help=tr("取消任务（归档但不计完成）", "Cancel task (archive, not counted as done)"))
+    sp.add_argument("id")
+    sp.add_argument("--reason", default="", help=tr("取消原因", "Cancel reason"))
+    sp.set_defaults(fn=cmd_cancel)
+
+    sp = sub.add_parser("undo", help=tr("撤回完成/取消（移出归档，重新上板）", "Undo completion/cancel (remove from archive, back on board)"))
     sp.add_argument("id")
     sp.set_defaults(fn=cmd_undo)
 
-    sp = sub.add_parser("toggle", help="切换完成状态")
+    sp = sub.add_parser("toggle", help=tr("切换完成状态", "Toggle done state"))
     sp.add_argument("id")
     sp.set_defaults(fn=cmd_toggle)
 
-    sp = sub.add_parser("sub-toggle", help="切换子任务完成：sub-toggle <卡id> <序号1起>")
+    sp = sub.add_parser("status", help=tr("改状态：status <id> <todo|doing|paused|blocked> [--note]",
+                                          "Set status: status <id> <todo|doing|paused|blocked> [--note]"))
+    sp.add_argument("id")
+    sp.add_argument("status")
+    sp.add_argument("--note", default=None, help=tr("暂停/阻塞原因", "Reason note for paused/blocked"))
+    sp.set_defaults(fn=cmd_status)
+
+    sp = sub.add_parser("sub-toggle", help=tr("切换子任务完成：sub-toggle <卡id> <序号1起>", "Toggle subtask done: sub-toggle <card-id> <1-based index>"))
     sp.add_argument("id")
     sp.add_argument("index", type=int)
     sp.set_defaults(fn=cmd_sub_toggle)
 
-    sp = sub.add_parser("sub-add", help="给卡加子任务")
+    sp = sub.add_parser("sub-add", help=tr("给卡加子任务", "Add a subtask"))
     sp.add_argument("id")
     sp.add_argument("title")
     sp.add_argument("--desc", default="")
     sp.set_defaults(fn=cmd_sub_add)
 
-    sp = sub.add_parser("edit", help="改卡：--title/--desc/--ddl/--priority")
+    sp = sub.add_parser("sub-edit", help=tr("改子任务：sub-edit <卡id> <序号> [--title] [--desc]", "Edit subtask: sub-edit <card-id> <index> [--title] [--desc]"))
+    sp.add_argument("id")
+    sp.add_argument("index", type=int)
+    sp.add_argument("--title", default=None)
+    sp.add_argument("--desc", default=None)
+    sp.set_defaults(fn=cmd_sub_edit)
+
+    sp = sub.add_parser("sub-remove", help=tr("删除子任务：sub-remove <卡id> <序号>", "Remove subtask: sub-remove <card-id> <index>"))
+    sp.add_argument("id")
+    sp.add_argument("index", type=int)
+    sp.set_defaults(fn=cmd_sub_remove)
+
+    sp = sub.add_parser("edit", help=tr("改卡：--title/--desc/--ddl/--priority/--status/--status-note",
+                                        "Edit card: --title/--desc/--ddl/--priority/--status/--status-note"))
     sp.add_argument("id")
     sp.add_argument("--title", default=None)
     sp.add_argument("--desc", default=None)
-    sp.add_argument("--ddl", default=None, help="YYYY-MM-DD[ HH:MM] 或 none")
+    sp.add_argument("--ddl", default=None, help=tr("YYYY-MM-DD[ HH:MM] 或 none", "YYYY-MM-DD[ HH:MM] or none"))
     sp.add_argument("--priority", default=None)
+    sp.add_argument("--status", default=None)
+    sp.add_argument("--status-note", default=None)
     sp.set_defaults(fn=cmd_edit)
 
-    sp = sub.add_parser("move", help="同优先级列内调序：move <id> up|down|top|bottom")
+    sp = sub.add_parser("patch", help=tr("从 stdin 读 JSON 补丁批量保存（widget 弹窗用）", "Apply stdin JSON patch (for widget modal)"))
+    sp.add_argument("id")
+    sp.set_defaults(fn=cmd_patch)
+
+    sp = sub.add_parser("comment", help=tr("添加评论：comment <id> \"正文\" [--author 名字]",
+                                           "Add comment: comment <id> \"text\" [--author name]"))
+    sp.add_argument("id")
+    sp.add_argument("body", help=tr("评论正文", "Comment text"))
+    sp.add_argument("--author", default=None, help=tr("作者显示名（默认：STICKIES_AUTHOR > config.json author > 系统登录名）",
+                                                      "Author display name (default: STICKIES_AUTHOR > config.json author > login name)"))
+    sp.set_defaults(fn=cmd_comment)
+
+    sp = sub.add_parser("move", help=tr("同优先级列内调序：move <id> up|down|top|bottom", "Reorder in lane: move <id> up|down|top|bottom"))
     sp.add_argument("id")
     sp.add_argument("direction", choices=["up", "down", "top", "bottom"])
     sp.set_defaults(fn=cmd_move)
 
-    sp = sub.add_parser("relocate", help="把卡片移动到目标泳道列顶：relocate <id> <p0|p1|p2|p3|p4>")
+    sp = sub.add_parser("relocate", help=tr("把卡片移动到目标泳道列顶：relocate <id> <p0|p1|p2|p3|p4>",
+                                            "Move card to target lane top: relocate <id> <p0|p1|p2|p3|p4>"))
     sp.add_argument("id")
     sp.add_argument("priority")
     sp.set_defaults(fn=cmd_relocate)
 
-    sp = sub.add_parser("history", help="查看变更记录：history [YYYY-MM-DD | YYYY-MM]（默认今天）")
+    sp = sub.add_parser("history", help=tr("查看变更记录：history [YYYY-MM-DD | YYYY-MM]（默认今天）",
+                                           "View change log: history [YYYY-MM-DD | YYYY-MM] (default today)"))
     sp.add_argument("target", nargs="?", default=None)
     sp.set_defaults(fn=cmd_history)
 
-    sp = sub.add_parser("remove", help="删卡（备份到 .trash）")
+    sp = sub.add_parser("remove", help=tr("删卡（备份到 .trash）", "Delete card (backup to .trash)"))
     sp.add_argument("id")
-    sp.add_argument("--purge", action="store_true", help="同时从归档清除（若已完成）")
+    sp.add_argument("--purge", action="store_true", help=tr("同时从归档清除（若已完成）", "Also purge from archive if finished"))
     sp.set_defaults(fn=cmd_remove)
 
-    sp = sub.add_parser("clear", help="清掉已完成卡片（归档保留）；可限定 p0/p1/p2")
+    sp = sub.add_parser("clear", help=tr("清掉已完成残留卡片（归档保留）", "Clear terminal leftover cards (archive kept)"))
     sp.add_argument("priority", nargs="?", default=None)
     sp.set_defaults(fn=cmd_clear)
 
-    sp = sub.add_parser("archive", help="查看月度归档：archive [YYYY-MM] [--list]")
+    sp = sub.add_parser("archive", help=tr("查看月度归档：archive [YYYY-MM] [--list]", "View monthly archive: archive [YYYY-MM] [--list]"))
     sp.add_argument("month", nargs="?", default=None)
     sp.add_argument("--list", action="store_true")
     sp.set_defaults(fn=cmd_archive)
 
-    sp = sub.add_parser("find", help="跨全部月份归档 + 在板卡搜索关键词")
+    sp = sub.add_parser("review", help=tr("回顾统计：review [YYYY|YYYY-MM|YYYY-MM-DD] [--days N]",
+                                          "Review stats: review [YYYY|YYYY-MM|YYYY-MM-DD] [--days N]"))
+    sp.add_argument("target", nargs="?", default=None)
+    sp.add_argument("--days", type=int, default=None)
+    sp.set_defaults(fn=cmd_review)
+
+    sp = sub.add_parser("find", help=tr("跨全部月份归档 + 在板卡 + 变更记录搜索关键词",
+                                        "Search all archives + board + change log"))
     sp.add_argument("keyword")
     sp.set_defaults(fn=cmd_find)
 
-    sp = sub.add_parser("board", help="输出 widget 用 JSON")
+    sp = sub.add_parser("lang", help=tr("语言：lang [auto|zh|en]", "Language: lang [auto|zh|en]"))
+    sp.add_argument("value", nargs="?", default=None)
+    sp.set_defaults(fn=cmd_lang)
+
+    sp = sub.add_parser("layout", help=tr("布局模式：layout [swimlane|clothesline]（泳道|晾衣架；默认 swimlane；只改 widget 呈现，不改卡片）",
+                                          "Layout mode: layout [swimlane|clothesline] (default swimlane; presentation only, cards untouched)"))
+    sp.add_argument("value", nargs="?", default=None)
+    sp.set_defaults(fn=cmd_layout)
+
+    sp = sub.add_parser("template", help=tr("新增卡片录入模板（agent 问询清单 / JSON 骨架）",
+                                            "New-card intake template (agent checklist / JSON skeleton)"))
+    sp.add_argument("--json", action="store_true", help=tr("输出可填 JSON 骨架（交 add-json）", "Output fillable JSON skeleton (for add-json)"))
+    sp.set_defaults(fn=cmd_template)
+
+    sp = sub.add_parser("board", help=tr("输出 widget 用 JSON", "Output JSON for widget"))
     sp.set_defaults(fn=cmd_board)
 
-    sp = sub.add_parser("display", help="显示范围：external/both/main/off")
+    sp = sub.add_parser("display", help=tr("显示范围：external/both/main/off", "Display scope: external/both/main/off"))
     sp.add_argument("mode")
     sp.set_defaults(fn=cmd_display)
 
-    sp = sub.add_parser("place", help="挂放位置：auto/left/right")
+    sp = sub.add_parser("place", help=tr("挂放位置：auto/left/right", "Placement: auto/left/right"))
     sp.add_argument("mode", choices=["auto", "left", "right"])
     sp.set_defaults(fn=cmd_place)
 
-    sp = sub.add_parser("refresh", help="立即刷新桌面便签")
+    sp = sub.add_parser("refresh", help=tr("立即刷新桌面便签", "Refresh desktop board now"))
     sp.set_defaults(fn=cmd_refresh)
 
-    sp = sub.add_parser("doctor", help="自检：屏幕/策略/位置/Übersicht/卡片/归档")
+    sp = sub.add_parser("doctor", help=tr("自检：屏幕/策略/位置/语言/布局/Übersicht/卡片/归档", "Self-check: display/policy/position/language/layout/Übersicht/cards/archive"))
     sp.set_defaults(fn=cmd_doctor)
 
     return p

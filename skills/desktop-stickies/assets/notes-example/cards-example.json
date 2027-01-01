@@ -1,21 +1,43 @@
 {
-  "version": 1,
+  "version": 2,
   "next_seq": 3,
   "cards": [
     {
       "id": "c-20261231-001",
       "priority": "P0",
+      "status": "doing",
+      "status_note": "",
+      "status_updated_at": "2026-12-31T09:30:00+08:00",
       "title": "[示例] 交付权限/账号 review 结论",
       "description": "整理清单后发对方确认；确认后同步更新账号表。",
       "ddl": "2026-12-31",
       "created_at": "2026-12-31T09:00:00+08:00",
       "completed_at": null,
+      "canceled_at": null,
+      "cancel_reason": "",
+      "previous_status": null,
+      "timeline": [
+        {
+          "type": "status",
+          "at": "2026-12-31T09:30:00+08:00",
+          "author": "demo",
+          "from": "todo",
+          "to": "doing",
+          "note": ""
+        },
+        {
+          "type": "comment",
+          "at": "2026-12-31T09:40:00+08:00",
+          "author": "demo",
+          "body": "权限清单已整理完，等对方确认"
+        }
+      ],
       "subtasks": [
         {
           "title": "整理权限清单",
           "description": "对照 RBAC 角色与现有账号",
-          "done": false,
-          "completed_at": null
+          "done": true,
+          "completed_at": "2026-12-31T09:20:00+08:00"
         },
         {
           "title": "发对方确认",
@@ -28,11 +50,18 @@
     {
       "id": "c-20261231-002",
       "priority": "P2",
+      "status": "todo",
+      "status_note": "",
+      "status_updated_at": "2026-12-31T09:05:00+08:00",
       "title": "[示例] 补充资源信息",
       "description": "",
       "ddl": null,
       "created_at": "2026-12-31T09:05:00+08:00",
       "completed_at": null,
+      "canceled_at": null,
+      "cancel_reason": "",
+      "previous_status": null,
+      "timeline": [],
       "subtasks": []
     }
   ]
