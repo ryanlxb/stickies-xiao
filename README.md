@@ -1,8 +1,8 @@
-# stickies-xiao · v2.4
+# stickies-xiao · v2.5
 
 ![platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![version](https://img.shields.io/badge/version-2.4-blue)
+![version](https://img.shields.io/badge/version-2.5-blue)
 ![deps](https://img.shields.io/badge/dependencies-%C3%9Cbersicht%20%2B%20Python3-orange)
 
 通用 Mac 桌面任务卡系统：**一任务一卡**贴在桌面背景层（Übersicht widget），按优先级分组、组内按重要/紧急排序、卡状态（未开始/进行中/暂停/阻塞）、子任务与描述分层展示；**点卡片弹窗编辑标题/描述/子任务**（保存同步变更记录与归档），**弹窗内可添加评论，评论与自动记录的状态变更合并在卡片详情的时间线里展示**（卡面与列表保持简洁）；**完成即记录完成时间、写入月度 markdown 归档并从板上消失**；另有按月 `history` 变更记录与 `review` 区间回顾；支持中英文切换；**两种布局按需切换——泳道（默认）与旧版晾衣架，共用同一份任务数据**。数据是本机 JSON + markdown，CLI 读写，widget 只读 `stickies board` 输出，不依赖 Apple Stickies、不依赖 MCP。
@@ -201,7 +201,7 @@ stickies doctor                      # 自检里也会报告当前布局模式
 - **默认扩展屏**：`display external` 时 ≥2 块屏只在扩展屏展示，单屏正常展示；`both/main/off` 可切换
 - **不覆盖桌面图标**：`place auto` 读 Finder 桌面图标坐标，在每块屏上找不与图标重叠的空地（泳道五列与晾衣架五个便签都约 1500×420）；每块屏位置独立（`place-<逻辑宽>.txt`）
 - **临时让出桌面**：任务板挡住了文件夹 / 文件时点顶栏最左侧的「隐藏任务板」，任务板立刻收起，顶栏原地变成一颗「显示任务板」胶囊，再点一下恢复；这是临时的界面状态，不改显示策略，Übersicht 重启后恢复显示。需要长期不显示才用 `stickies display off`，之后用 `stickies display external` 等命令恢复
-- **窄屏整排显示**：屏幕不够宽（如只有 1512px 宽的内置屏）时，泳道的列和晾衣架的便签按可用宽度自动收窄，整排都显示在屏幕内；扩展屏上保持原尺寸
+- **窄屏整排显示**：屏幕不够宽（如只有 约 1500px 级窄屏）时，泳道的列和晾衣架的便签按可用宽度自动收窄，整排都显示在屏幕内；扩展屏上保持原尺寸
 - **换屏幕后要刷新**：屏幕数是执行 `stickies display` 时记下的。拔掉或接上扩展屏后，重新执行一次 `stickies display external`（或你原先设置的显示范围），否则任务板可能不显示，或在两块屏上都显示
 - **判定靠逻辑分辨率**：主屏逻辑宽高解析 system_profiler 主屏块（`UI Looks like`，或 Retina 物理宽高÷2），禁止物理分辨率比大小；探测失败兜底 1440×900
 - 检查逻辑全部在脚本里，`stickies doctor` 自检并报告异常（如双屏逻辑宽相同导致判定失效）

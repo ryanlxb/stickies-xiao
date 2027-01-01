@@ -760,7 +760,7 @@ export const render = ({ output, error, editor, detail, filter, hidden }, dispat
     },
   });
   const openEditor = (slot) => setEditor({ slot, title: "", desc: "", ddl: "", subs: "" });
-  // 窄屏（如 1512 宽的内置屏）放不下原尺寸的一整排（泳道约 1516px、晾衣架约 1532px）时，把可用宽度交给 CSS：
+  // 窄屏（如 约 1500px 级窄屏）放不下原尺寸的一整排（泳道约 1516px、晾衣架约 1532px）时，把可用宽度交给 CSS：
   // 样式据此把每列 / 每张便签等比收窄，保证整排都落在屏幕内；宽屏不设置这个变量，保持原尺寸。
   // 任务板起点离左边缘太远（可用宽度不足 1000px）时不收窄，避免把列压扁。
   const fitW = w > 0 ? Math.round(w - place[0] - 16) : 0;
